@@ -1,4 +1,35 @@
 module WGPU
+  # No platform display connection (the zero value) for `InstanceExtras`.
+  def self.native_display_handle_none : LibWGPU::NativeDisplayHandle
+    LibWGPU::NativeDisplayHandle.new
+  end
+
+  # Xlib display connection for `InstanceExtras.display_handle` (needed by
+  # the GLES backend presenting on X11; other backends ignore it).
+  def self.native_display_handle_xlib(display : Void*, screen : Int = 0) : LibWGPU::NativeDisplayHandle
+    LibWGPU::NativeDisplayHandle.new(
+      type_: LibWGPU::NativeDisplayHandleType::Xlib,
+      data: LibWGPU::NativeDisplayHandleData.new(
+        xlib: LibWGPU::XlibDisplayHandle.new(display: display, screen: screen.to_i32)))
+  end
+
+  # XCB display connection for `InstanceExtras.display_handle`.
+  def self.native_display_handle_xcb(connection : Void*, screen : Int = 0) : LibWGPU::NativeDisplayHandle
+    LibWGPU::NativeDisplayHandle.new(
+      type_: LibWGPU::NativeDisplayHandleType::Xcb,
+      data: LibWGPU::NativeDisplayHandleData.new(
+        xcb: LibWGPU::XcbDisplayHandle.new(connection: connection, screen: screen.to_i32)))
+  end
+
+  # Wayland display connection for `InstanceExtras.display_handle` (needed
+  # by the GLES backend presenting on Wayland).
+  def self.native_display_handle_wayland(display : Void*) : LibWGPU::NativeDisplayHandle
+    LibWGPU::NativeDisplayHandle.new(
+      type_: LibWGPU::NativeDisplayHandleType::Wayland,
+      data: LibWGPU::NativeDisplayHandleData.new(
+        wayland: LibWGPU::WaylandDisplayHandle.new(display: display)))
+  end
+
   # Entry point of the object layer: owns a `WGPUInstance`.
   #
   #   WGPU::Instance.new do |instance|

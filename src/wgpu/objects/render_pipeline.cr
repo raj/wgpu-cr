@@ -29,12 +29,18 @@ module WGPU
     targets : Array(ColorTargetState),
     entry_point : String? = nil
 
+  # `polygon_mode`/`conservative` go through the wgpu.h
+  # `PrimitiveStateExtras` chain: non-default values need the matching
+  # native features (`PolygonModeLine`/`PolygonModePoint`/
+  # `ConservativeRasterization`) enabled on the device.
   record PrimitiveState,
     topology : LibWGPU::PrimitiveTopology = LibWGPU::PrimitiveTopology::TriangleList,
     strip_index_format : LibWGPU::IndexFormat = LibWGPU::IndexFormat::Undefined,
     front_face : LibWGPU::FrontFace = LibWGPU::FrontFace::CCW,
     cull_mode : LibWGPU::CullMode = LibWGPU::CullMode::None,
-    unclipped_depth : Bool = false
+    unclipped_depth : Bool = false,
+    polygon_mode : LibWGPU::PolygonMode = LibWGPU::PolygonMode::Fill,
+    conservative : Bool = false
 
   # Depth/stencil state. The defaults give a classic depth test (`Less`,
   # depth writes on) with stencil disabled.
@@ -115,11 +121,23 @@ module WGPU
         buffers: buffers.to_unsafe,
       )
 
+      # wgpu.h PrimitiveStateExtras, chained onto the primitive state when
+      # a non-default polygon mode / conservative rasterization is asked
+      # (declared in this frame so it outlives the creation call).
+      primitive_c = Internal.primitive_state(primitive)
+      primitive_extras = LibWGPU::PrimitiveStateExtras.new
+      if primitive.polygon_mode != LibWGPU::PolygonMode::Fill || primitive.conservative
+        primitive_extras.chain = LibWGPU::ChainedStruct.new(s_type: LibWGPU::SType::PrimitiveStateExtras)
+        primitive_extras.polygon_mode = primitive.polygon_mode
+        primitive_extras.conservative = primitive.conservative ? 1_u32 : 0_u32
+        primitive_c.next_in_chain = pointerof(primitive_extras).as(Pointer(LibWGPU::ChainedStruct))
+      end
+
       desc = LibWGPU::RenderPipelineDescriptor.new(
         label: Internal.label_view(label),
         layout: layout ? layout.to_unsafe : Internal.null(LibWGPU::PipelineLayout),
         vertex: vertex_c,
-        primitive: Internal.primitive_state(primitive),
+        primitive: primitive_c,
         multisample: LibWGPU::MultisampleState.new(
           count: multisample.count,
           mask: multisample.mask,

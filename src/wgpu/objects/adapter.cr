@@ -28,13 +28,18 @@ module WGPU
     # you pass your own callbacks. Raises `WGPU::Error` on failure or timeout.
     # `trace_path` (wgpu.h `DeviceExtras`) records all API calls to that
     # directory for later replay/debugging. `required_features` enables
-    # optional (incl. wgpu-native) features on the device.
+    # optional (incl. wgpu-native) features on the device, and
+    # `required_limits` (+ wgpu.h `native_limits` chained onto them, e.g.
+    # binding-array element limits) constrains the device limits —
+    # typically pass a modified copy of `#limits`.
     def request_device(device_lost_callback : LibWGPU::DeviceLostCallback? = nil,
                        uncaptured_error_callback : LibWGPU::UncapturedErrorCallback? = nil,
                        timeout : Time::Span = 5.seconds,
                        trace_path : String? = nil,
-                       required_features : Enumerable(LibWGPU::FeatureName) = [] of LibWGPU::FeatureName) : Device
-      raw = WGPU.request_device(@instance.to_unsafe, handle, device_lost_callback, uncaptured_error_callback, timeout, trace_path, required_features)
+                       required_features : Enumerable(LibWGPU::FeatureName) = [] of LibWGPU::FeatureName,
+                       required_limits : LibWGPU::Limits? = nil,
+                       native_limits : LibWGPU::NativeLimits? = nil) : Device
+      raw = WGPU.request_device(@instance.to_unsafe, handle, device_lost_callback, uncaptured_error_callback, timeout, trace_path, required_features, required_limits, native_limits)
       Device.new(self, raw)
     end
 
@@ -43,8 +48,10 @@ module WGPU
                        uncaptured_error_callback : LibWGPU::UncapturedErrorCallback? = nil,
                        timeout : Time::Span = 5.seconds,
                        trace_path : String? = nil,
-                       required_features : Enumerable(LibWGPU::FeatureName) = [] of LibWGPU::FeatureName, &)
-      request_device(device_lost_callback, uncaptured_error_callback, timeout, trace_path, required_features).use { |device| yield device }
+                       required_features : Enumerable(LibWGPU::FeatureName) = [] of LibWGPU::FeatureName,
+                       required_limits : LibWGPU::Limits? = nil,
+                       native_limits : LibWGPU::NativeLimits? = nil, &)
+      request_device(device_lost_callback, uncaptured_error_callback, timeout, trace_path, required_features, required_limits, native_limits).use { |device| yield device }
     end
 
     # Vendor, device name, backend and type of the adapter.

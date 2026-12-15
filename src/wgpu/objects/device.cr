@@ -282,7 +282,9 @@ module WGPU
     end
 
     # Creates a sampler. The defaults are WebGPU's: clamp to edge, nearest
-    # filtering, LOD clamp 0..32, no comparison, no anisotropy.
+    # filtering, LOD clamp 0..32, no comparison, no anisotropy. `border_color`
+    # (wgpu.h extras) sets the color sampled outside the texture with the
+    # `ClampToBorder` address mode (native feature `AddressModeClampToBorder`).
     def create_sampler(address_mode_u : LibWGPU::AddressMode = LibWGPU::AddressMode::ClampToEdge,
                        address_mode_v : LibWGPU::AddressMode = LibWGPU::AddressMode::ClampToEdge,
                        address_mode_w : LibWGPU::AddressMode = LibWGPU::AddressMode::ClampToEdge,
@@ -291,7 +293,8 @@ module WGPU
                        mipmap_filter : LibWGPU::MipmapFilterMode = LibWGPU::MipmapFilterMode::Nearest,
                        lod_min_clamp : Float32 = 0.0_f32, lod_max_clamp : Float32 = 32.0_f32,
                        compare : LibWGPU::CompareFunction = LibWGPU::CompareFunction::Undefined,
-                       max_anisotropy : Int = 1, label : String? = nil) : Sampler
+                       max_anisotropy : Int = 1, label : String? = nil,
+                       border_color : LibWGPU::SamplerBorderColor? = nil) : Sampler
       desc = LibWGPU::SamplerDescriptor.new(
         label: Internal.label_view(label),
         address_mode_u: address_mode_u, address_mode_v: address_mode_v, address_mode_w: address_mode_w,
@@ -299,6 +302,14 @@ module WGPU
         lod_min_clamp: lod_min_clamp, lod_max_clamp: lod_max_clamp,
         compare: compare, max_anisotropy: max_anisotropy.to_u16,
       )
+      # wgpu.h SamplerDescriptorExtras (declared in this frame so the
+      # chained struct outlives the creation call).
+      extras = LibWGPU::SamplerDescriptorExtras.new
+      if border_color
+        extras.chain = LibWGPU::ChainedStruct.new(s_type: LibWGPU::SType::SamplerDescriptorExtras)
+        extras.sampler_border_color = border_color
+        desc.next_in_chain = pointerof(extras).as(Pointer(LibWGPU::ChainedStruct))
+      end
       checked { Sampler.new(self, LibWGPU.device_create_sampler(handle, pointerof(desc)), label) }
     end
 
@@ -352,30 +363,57 @@ module WGPU
     end
 
     # Creates a pipeline layout: bind group layout `i` is used for group `i`.
-    def create_pipeline_layout(bind_group_layouts : Enumerable(BindGroupLayout), label : String? = nil) : PipelineLayout
+    # `immediate_size` reserves bytes of immediate data for pipelines using
+    # this layout (shader `var<immediate>`, written per pass with
+    # `set_immediates`); needs the `Immediates` feature on the device,
+    # created with `required_limits:` carrying a sufficient
+    # `max_immediate_size` (e.g. the adapter's own limits — a default
+    # device zeroes it and rejects any immediate block).
+    def create_pipeline_layout(bind_group_layouts : Enumerable(BindGroupLayout), label : String? = nil,
+                               immediate_size : Int = 0) : PipelineLayout
       handles = bind_group_layouts.to_a.map(&.to_unsafe)
       desc = LibWGPU::PipelineLayoutDescriptor.new(
         label: Internal.label_view(label),
         bind_group_layout_count: LibC::SizeT.new(handles.size),
         bind_group_layouts: handles.to_unsafe,
+        immediate_size: immediate_size.to_u32,
       )
       checked { PipelineLayout.new(self, LibWGPU.device_create_pipeline_layout(handle, pointerof(desc)), label) }
     end
 
     # Binds resources to `layout`, keyed by binding number. A value is a
     # `Buffer` (whole buffer), a `BufferBinding` (a range), a `Sampler` or a
-    # `TextureView`.
+    # `TextureView` — or an `Array` of one of those kinds for a binding
+    # array (wgpu.h bind group extras; the layout entry then needs a
+    # matching `count:`, see `LayoutEntry`). Array entries bind whole
+    # buffers (or, for `BufferBinding` arrays, the first range's
+    # offset/size for every element — the C extras carry a single range).
     #
     #   device.create_bind_group(pipeline.bind_group_layout(0), {0 => input, 1 => output})
+    #   device.create_bind_group(layout, {0 => [buf0, buf1]}) # binding array
     def create_bind_group(layout : BindGroupLayout, entries : Hash(K, V), label : String? = nil) : BindGroup forall K, V
-      list = entries.map { |binding, resource| Internal.bind_group_entry(binding, resource) }
+      built = entries.map { |binding, resource| Internal.bind_group_entry_parts(binding, resource) }
+      list = built.map(&.entry)
+      # Chain the extras (stable addresses once the list is complete; the
+      # `built` records also retain the handle arrays they point into, and
+      # everything stays in this frame until creation returns).
+      extras_list = built.compact_map(&.extras)
+      unless extras_list.empty?
+        extras_idx = 0
+        list.each_with_index do |entry, i|
+          next unless built[i].extras
+          entry.next_in_chain = (extras_list.to_unsafe + extras_idx).as(Pointer(LibWGPU::ChainedStruct))
+          list[i] = entry
+          extras_idx += 1
+        end
+      end
       desc = LibWGPU::BindGroupDescriptor.new(
         label: Internal.label_view(label),
         layout: layout.to_unsafe,
         entry_count: LibC::SizeT.new(list.size),
         entries: list.to_unsafe,
       )
-      buffers = entries.values.compact_map { |resource| Internal.bound_buffer(resource) }
+      buffers = entries.values.flat_map { |resource| Internal.bound_buffers(resource) }
       checked { BindGroup.new(self, LibWGPU.device_create_bind_group(handle, pointerof(desc)), label, buffers) }
     end
 

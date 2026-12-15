@@ -24,6 +24,14 @@ private macro wgpu_common_pass_commands(prefix)
   def insert_debug_marker(label : String) : Nil
     LibWGPU.{{prefix.id}}_insert_debug_marker(handle, Internal.string_view(label))
   end
+
+  # Writes immediate data (shader `var<immediate>`) at byte `offset` of the
+  # pipeline layout's immediate block. Needs the `Immediates` feature and a
+  # layout created with a matching `immediate_size`.
+  def set_immediates(data : Slice, offset : Int = 0) : Nil
+    LibWGPU.{{prefix.id}}_set_immediates(handle, offset.to_u32,
+      data.to_unsafe.as(Void*), LibC::SizeT.new(data.bytesize))
+  end
 end
 
 # Draw commands shared by `RenderPassEncoder` and `RenderBundleEncoder`

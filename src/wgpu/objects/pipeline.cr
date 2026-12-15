@@ -10,46 +10,56 @@ module WGPU
     extend self
 
     # A uniform/storage buffer binding (`type`: `Uniform`, `Storage`, `ReadOnlyStorage`).
+    # `count` (> 1) makes it a binding array of that many resources (wgpu.h
+    # layout extras; also needs the matching device limits — see
+    # `Adapter#request_device(native_limits:)`).
     def buffer(binding : Int, visibility : LibWGPU::ShaderStage,
                type : LibWGPU::BufferBindingType = LibWGPU::BufferBindingType::Storage,
-               has_dynamic_offset : Bool = false, min_binding_size : Int = 0) : LibWGPU::BindGroupLayoutEntry
-      LibWGPU::BindGroupLayoutEntry.new(
+               has_dynamic_offset : Bool = false, min_binding_size : Int = 0,
+               count : Int? = nil) : LibWGPU::BindGroupLayoutEntry
+      entry = LibWGPU::BindGroupLayoutEntry.new(
         binding: binding.to_u32, visibility: visibility,
         buffer: LibWGPU::BufferBindingLayout.new(
           type_: type, has_dynamic_offset: has_dynamic_offset ? 1_u32 : 0_u32, min_binding_size: min_binding_size.to_u64),
       )
+      count ? Internal.with_binding_array_count(entry, count) : entry
     end
 
     # A sampler binding (`Filtering`, `NonFiltering` or `Comparison`).
     def sampler(binding : Int, visibility : LibWGPU::ShaderStage,
-                type : LibWGPU::SamplerBindingType = LibWGPU::SamplerBindingType::Filtering) : LibWGPU::BindGroupLayoutEntry
-      LibWGPU::BindGroupLayoutEntry.new(
+                type : LibWGPU::SamplerBindingType = LibWGPU::SamplerBindingType::Filtering,
+                count : Int? = nil) : LibWGPU::BindGroupLayoutEntry
+      entry = LibWGPU::BindGroupLayoutEntry.new(
         binding: binding.to_u32, visibility: visibility,
         sampler: LibWGPU::SamplerBindingLayout.new(type_: type),
       )
+      count ? Internal.with_binding_array_count(entry, count) : entry
     end
 
     # A sampled texture binding.
     def texture(binding : Int, visibility : LibWGPU::ShaderStage,
                 sample_type : LibWGPU::TextureSampleType = LibWGPU::TextureSampleType::Float,
                 view_dimension : LibWGPU::TextureViewDimension = LibWGPU::TextureViewDimension::N2D,
-                multisampled : Bool = false) : LibWGPU::BindGroupLayoutEntry
-      LibWGPU::BindGroupLayoutEntry.new(
+                multisampled : Bool = false, count : Int? = nil) : LibWGPU::BindGroupLayoutEntry
+      entry = LibWGPU::BindGroupLayoutEntry.new(
         binding: binding.to_u32, visibility: visibility,
         texture: LibWGPU::TextureBindingLayout.new(
           sample_type: sample_type, view_dimension: view_dimension, multisampled: multisampled ? 1_u32 : 0_u32),
       )
+      count ? Internal.with_binding_array_count(entry, count) : entry
     end
 
     # A storage texture binding (`format` is required).
     def storage_texture(binding : Int, visibility : LibWGPU::ShaderStage, format : LibWGPU::TextureFormat,
                         access : LibWGPU::StorageTextureAccess = LibWGPU::StorageTextureAccess::WriteOnly,
-                        view_dimension : LibWGPU::TextureViewDimension = LibWGPU::TextureViewDimension::N2D) : LibWGPU::BindGroupLayoutEntry
-      LibWGPU::BindGroupLayoutEntry.new(
+                        view_dimension : LibWGPU::TextureViewDimension = LibWGPU::TextureViewDimension::N2D,
+                        count : Int? = nil) : LibWGPU::BindGroupLayoutEntry
+      entry = LibWGPU::BindGroupLayoutEntry.new(
         binding: binding.to_u32, visibility: visibility,
         storage_texture: LibWGPU::StorageTextureBindingLayout.new(
           access: access, format: format, view_dimension: view_dimension),
       )
+      count ? Internal.with_binding_array_count(entry, count) : entry
     end
   end
 

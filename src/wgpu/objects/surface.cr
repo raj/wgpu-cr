@@ -48,11 +48,15 @@ module WGPU
 
     # Configures the swapchain: `width × height` textures of `format`. Call
     # it again on resize (or when `current_texture` returns nil).
+    # `desired_maximum_frame_latency` (wgpu.h `SurfaceConfigurationExtras`,
+    # nil = backend default of 2) caps frames in flight: 1 minimizes
+    # latency, higher values maximize throughput.
     def configure(device : Device, format : LibWGPU::TextureFormat, width : Int, height : Int,
                   usage : LibWGPU::TextureUsage = LibWGPU::TextureUsage::RenderAttachment,
                   present_mode : LibWGPU::PresentMode = LibWGPU::PresentMode::Fifo,
                   alpha_mode : LibWGPU::CompositeAlphaMode = LibWGPU::CompositeAlphaMode::Auto,
-                  view_formats : Array(LibWGPU::TextureFormat)? = nil) : Nil
+                  view_formats : Array(LibWGPU::TextureFormat)? = nil,
+                  desired_maximum_frame_latency : Int? = nil) : Nil
       config = LibWGPU::SurfaceConfiguration.new(
         device: device.to_unsafe,
         format: format,
@@ -65,6 +69,14 @@ module WGPU
       if formats = view_formats
         config.view_format_count = LibC::SizeT.new(formats.size)
         config.view_formats = formats.to_unsafe
+      end
+      # wgpu.h extras (declared in this frame so the chained struct
+      # outlives the configure call).
+      extras = LibWGPU::SurfaceConfigurationExtras.new
+      if latency = desired_maximum_frame_latency
+        extras.chain = LibWGPU::ChainedStruct.new(s_type: LibWGPU::SType::SurfaceConfigurationExtras)
+        extras.desired_maximum_frame_latency = latency.to_u32
+        config.next_in_chain = pointerof(extras).as(Pointer(LibWGPU::ChainedStruct))
       end
       LibWGPU.surface_configure(handle, pointerof(config))
       @device = device

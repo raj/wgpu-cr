@@ -298,7 +298,9 @@ module WGPU
                           uncaptured_error_callback : LibWGPU::UncapturedErrorCallback? = nil,
                           timeout : Time::Span = 5.seconds,
                           trace_path : String? = nil,
-                          required_features : Enumerable(LibWGPU::FeatureName) = [] of LibWGPU::FeatureName) : LibWGPU::Device
+                          required_features : Enumerable(LibWGPU::FeatureName) = [] of LibWGPU::FeatureName,
+                          required_limits : LibWGPU::Limits? = nil,
+                          native_limits : LibWGPU::NativeLimits? = nil) : LibWGPU::Device
     # Box on the heap — see `request_adapter` / `Internal.wait_until` for why the
     # callback's `userdata1` must outlive a timed-out stack frame.
     result = Pointer(DeviceResult).malloc(1)
@@ -326,6 +328,21 @@ module WGPU
     unless features.empty?
       descriptor.required_feature_count = LibC::SizeT.new(features.size)
       descriptor.required_features = features.to_unsafe
+    end
+
+    # Optional required limits, with wgpu.h `NativeLimits` chained onto
+    # them (e.g. `max_binding_array_elements_per_shader_stage`, which the
+    # adapter limits often leave at 0 on Vulkan). Only meaningful together
+    # with `required_limits` — typically a copy of `Adapter#limits` with
+    # fields lowered/raised; both structs live in this frame for the call.
+    limits = required_limits || LibWGPU::Limits.new
+    native = native_limits || LibWGPU::NativeLimits.new
+    if required_limits || native_limits
+      if native_limits
+        native.chain = LibWGPU::ChainedStruct.new(s_type: LibWGPU::SType::NativeLimits)
+        limits.next_in_chain = pointerof(native).as(Pointer(LibWGPU::ChainedStruct))
+      end
+      descriptor.required_limits = pointerof(limits)
     end
 
     # Default error plumbing: wgpu-native only delivers uncaptured errors and
@@ -371,8 +388,10 @@ module WGPU
                           timeout : Time::Span = 5.seconds,
                           trace_path : String? = nil,
                           required_features : Enumerable(LibWGPU::FeatureName) = [] of LibWGPU::FeatureName,
+                          required_limits : LibWGPU::Limits? = nil,
+                          native_limits : LibWGPU::NativeLimits? = nil,
                           & : LibWGPU::Device ->)
-    device = request_device(instance, adapter, device_lost_callback, uncaptured_error_callback, timeout, trace_path, required_features)
+    device = request_device(instance, adapter, device_lost_callback, uncaptured_error_callback, timeout, trace_path, required_features, required_limits, native_limits)
     begin
       yield device
     ensure
