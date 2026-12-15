@@ -1,7 +1,11 @@
 # Crystal FFI bindings generator for wgpu-native.
 #
-# Reads the C header `vendor/wgpu-native/include/webgpu/webgpu.h` (the ABI
-# source of truth) and emits `src/wgpu/native.cr` containing `lib LibWGPU`.
+# Reads the C headers `vendor/wgpu-native/include/webgpu/webgpu.h` (the
+# standard WebGPU C API) and `wgpu.h` (the wgpu-native extensions on top of
+# it) — the ABI source of truth — and emits `src/wgpu/native.cr` containing
+# `lib LibWGPU`. Extension enums whose values extend a standard enum
+# (native features in `FeatureName`, native `SType`s in `SType`, …) are
+# merged into that enum, because that is how the C API consumes them.
 #
 # Usage : crystal run scripts/generate_bindings.cr
 #         (or: shards run wgpu-gen)
@@ -10,12 +14,14 @@
 # preprocessor. We strip comments + attribute macros, then parse each
 # construct with a regular expression.
 
-ROOT    = File.expand_path("..", __DIR__)
-HEADER  = File.join(ROOT, "vendor", "wgpu-native", "include", "webgpu", "webgpu.h")
-OUT     = File.join(ROOT, "src", "wgpu", "native.cr")
-VERSION = (v = File.join(ROOT, "vendor", "wgpu-native", "VERSION")) && File.exists?(v) ? File.read(v).strip : "unknown"
+ROOT       = File.expand_path("..", __DIR__)
+HEADER     = File.join(ROOT, "vendor", "wgpu-native", "include", "webgpu", "webgpu.h")
+EXT_HEADER = File.join(ROOT, "vendor", "wgpu-native", "include", "webgpu", "wgpu.h")
+OUT        = File.join(ROOT, "src", "wgpu", "native.cr")
+VERSION    = (v = File.join(ROOT, "vendor", "wgpu-native", "VERSION")) && File.exists?(v) ? File.read(v).strip : "unknown"
 
 abort "Header not found: #{HEADER}\nRun scripts/download_wgpu.sh first" unless File.exists?(HEADER)
+abort "Header not found: #{EXT_HEADER}\nRun scripts/download_wgpu.sh first" unless File.exists?(EXT_HEADER)
 
 # Crystal keywords that are forbidden as field identifiers.
 KEYWORDS = %w[
@@ -46,15 +52,25 @@ BASE_TYPES = {
 
 # --- Cleanup ----------------------------------------------------------------
 
-src = File.read(HEADER)
-# Block comments then line comments.
-src = src.gsub(/\/\*.*?\*\//m, " ")
-src = src.gsub(/\/\/[^\n]*/, " ")
-# Attribute macros and qualifiers with no effect on the Crystal ABI.
-%w[WGPU_NULLABLE WGPU_OBJECT_ATTRIBUTE WGPU_ENUM_ATTRIBUTE WGPU_STRUCTURE_ATTRIBUTE
-  WGPU_FUNCTION_ATTRIBUTE WGPU_EXPORT].each do |m|
-  src = src.gsub(/\b#{m}\b/, " ")
-end
+# Both headers are cleaned the same way and concatenated (standard API
+# first, extensions second); the scans below then run once over the pair,
+# deduplicating anything declared in both.
+src = [HEADER, EXT_HEADER].map do |header|
+  s = File.read(header)
+  # Block comments then line comments.
+  s = s.gsub(/\/\*.*?\*\//m, " ")
+  s = s.gsub(/\/\/[^\n]*/, " ")
+  # Preprocessor conditionals/includes (but keep #define: the constants
+  # scan needs it). Otherwise `#endif` right before the first function of
+  # wgpu.h leaks into that function's return type.
+  s = s.gsub(/^\s*#\s*(?:include|ifdef|ifndef|else|elif|endif)\b[^\n]*/m, " ")
+  # Attribute macros and qualifiers with no effect on the Crystal ABI.
+  %w[WGPU_NULLABLE WGPU_OBJECT_ATTRIBUTE WGPU_ENUM_ATTRIBUTE WGPU_STRUCTURE_ATTRIBUTE
+    WGPU_FUNCTION_ATTRIBUTE WGPU_EXPORT].each do |m|
+    s = s.gsub(/\b#{m}\b/, " ")
+  end
+  s
+end.join("\n")
 
 # --- Helpers ----------------------------------------------------------------
 
@@ -113,13 +129,45 @@ def enum_member(name : String) : String
   name =~ /^[0-9]/ ? "N#{name}" : name
 end
 
+# wgpu.h enums that extend a standard webgpu.h enum: their values are
+# consumed through the standard type (a `WGPUChainedStruct.sType`,
+# `requiredFeatures`, a texture format, …), so they merge into it instead
+# of becoming a separate Crystal enum a caller would have to cast from.
+MERGED_ENUMS = {
+  "WGPUNativeSType"                          => "WGPUSType",
+  "WGPUNativeFeature"                        => "WGPUFeatureName",
+  "WGPUNativeTextureFormat"                  => "WGPUTextureFormat",
+  "WGPUNativeAddressMode"                    => "WGPUAddressMode",
+  "WGPUNativeQueryType"                      => "WGPUQueryType",
+  "WGPUNativeSurfaceGetCurrentTextureStatus" => "WGPUSurfaceGetCurrentTextureStatus",
+}
+
+# Some extension values are named after the type they extend rather than
+# after their own enum type (`WGPUSType_DeviceExtras`, not
+# `WGPUNativeSType_DeviceExtras`).
+ENUM_ENTRY_PREFIXES = {
+  "WGPUNativeSType"                          => "WGPUSType",
+  "WGPUNativeSurfaceGetCurrentTextureStatus" => "WGPUSurfaceGetCurrentTextureStatus",
+}
+
+# Crystal name of an enum entry `WGPU..._Member` of C enum `cname`.
+def enum_entry_name(cname : String, entry : String) : String
+  [cname, ENUM_ENTRY_PREFIXES[cname]?].compact.each do |prefix|
+    return enum_member(entry.lchop("#{prefix}_")) if entry.starts_with?("#{prefix}_")
+  end
+  # Fallback (e.g. a lone `..._Force32`): the trailing component.
+  enum_member(entry.split('_').last)
+end
+
 # --- Collection -------------------------------------------------------------
 
-handles = [] of String # opaque type names
+handles = [] of String           # opaque type names
+aliases = [] of {String, String} # scalar typedefs (WGPUSubmissionIndex = uint64_t, …)
 enums = [] of {String, Array({String, String})}
 flags = [] of {String, Array({String, String})}
 callbacks = [] of {String, String, String} # name, raw params, raw return
 structs = [] of {String, Array({String, String})}
+unions = [] of {String, Array({String, String})}
 funcs = [] of {String, String, String, String} # crystal_name, c_name, params, ret
 constants = [] of {String, String}
 
@@ -137,63 +185,120 @@ src.scan(/#define\s+WGPU_([A-Z0-9_]+)\s+\(([^)]+)\)/) do |m|
             when "NAN"         then "Float32::NAN"
             else                    nil
             end
-  constants << {name, cry_val} if cry_val
+  constants << {name, cry_val} if cry_val && constants.none? { |(n, _)| n == name }
 end
 
 # Opaque handles: typedef struct XImpl* WGPUX;
 src.scan(/typedef\s+struct\s+\w+Impl\s*\*\s*(WGPU\w+)\s*;/) do |m|
-  handles << type_name(m[1])
+  h = type_name(m[1])
+  handles << h unless handles.includes?(h)
+end
+
+# Scalar typedefs: typedef <int-ish> WGPUName; (e.g. WGPUSubmissionIndex).
+# WGPUFlags / WGPUBool are already emitted as the manual Flags / CBool
+# aliases, and the WGPUFlags bitflag typedefs are handled below.
+src.scan(/typedef\s+(?:u?int\d+_t|size_t)\s+(WGPU\w+)\s*;/) do |m|
+  aname = type_name(m[1])
+  next if %w[Flags CBool Bool].includes?(aname)
+  base = m[0].split.last(2).first # the primitive, before the typedef name
+  aliases << {aname, BASE_TYPES[base]} if BASE_TYPES.has_key?(base) && aliases.none? { |(n, _)| n == aname }
 end
 
 # Enums: typedef enum WGPUName { ... } WGPUName;
+# Entries are parsed by their full C name, not by an assumed `<Enum>_` prefix:
+# extension values are often named after the standard enum they extend
+# (see ENUM_ENTRY_PREFIXES). Extension enums listed in MERGED_ENUMS fold
+# into their standard counterpart instead of emitting a separate enum.
 src.scan(/typedef\s+enum\s+(WGPU\w+)\s*\{(.*?)\}\s*WGPU\w+\s*;/m) do |m|
   cname = m[1]
-  entries = [] of {String, String}
-  m[2].scan(/#{Regex.escape(cname)}_(\w+)\s*=\s*(0x[0-9A-Fa-f]+|\d+)/) do |e|
-    entries << {enum_member(e[1]), e[2]}
+  target = MERGED_ENUMS[cname]? || cname
+  tname = type_name(target)
+  existing = enums.find { |(n, _)| n == tname }
+  entries = existing ? existing[1] : [] of {String, String}
+  m[2].scan(/(WGPU\w+)\s*=\s*(0x[0-9A-Fa-f]+|\d+)/) do |e|
+    member = enum_entry_name(cname, e[1])
+    entries << {member, e[2]} unless entries.any? { |(n, _)| n == member }
   end
-  enums << {type_name(cname), entries}
+  enums << {tname, entries} unless existing
 end
 
-# Bitflags: typedef WGPUFlags WGPUName; + static const WGPUName WGPUName_X = 0x..;
+# Bitflags: typedef WGPUFlags WGPUName; + static const WGPUName WGPUName_X = <expr>;
+# The value is kept as written: webgpu.h uses hex literals, while wgpu.h
+# writes shifts (`1 << 24`) and unions of them (`(1 << 0) | (1 << 2)`) —
+# both are valid Crystal expressions in an enum.
 src.scan(/typedef\s+WGPUFlags\s+(WGPU\w+)\s*;/) do |m|
   cname = m[1]
-  entries = [] of {String, String}
-  src.scan(/static\s+const\s+#{Regex.escape(cname)}\s+#{Regex.escape(cname)}_(\w+)\s*=\s*(0x[0-9A-Fa-f]+)/) do |e|
-    entries << {enum_member(e[1]), e[2]}
+  tname = type_name(cname)
+  existing = flags.find { |(n, _)| n == tname }
+  entries = existing ? existing[1] : [] of {String, String}
+  src.scan(/static\s+const\s+#{Regex.escape(cname)}\s+#{Regex.escape(cname)}_(\w+)\s*=\s*([^;]+);/) do |e|
+    # Crystal's @[Flags] autogenerates `All` (the union of every member),
+    # so the C `..._All = 0` ("all backends", the zero value) becomes
+    # `AllBackends`; `::All` must not be passed where the C 0 is meant.
+    member = e[1] == "All" ? "AllBackends" : enum_member(e[1])
+    val = e[2].gsub(/\s+/, " ").strip
+    entries << {member, val} unless entries.any? { |(n, _)| n == member }
   end
-  flags << {type_name(cname), entries}
+  flags << {tname, entries} unless existing
 end
 
 # Callbacks: typedef RET (*WGPUName)(PARAMS);
 # We skip the `WGPUProc*` typedefs (Dawn-style dispatch table, unused here).
 src.scan(/typedef\s+([\w\s]+?\**)\s*\(\s*\*\s*(WGPU\w+)\s*\)\s*\((.*?)\)\s*;/m) do |m|
   next if m[2].starts_with?("WGPUProc")
-  callbacks << {type_name(m[2]), m[3], m[1]}
+  cname = type_name(m[2])
+  callbacks << {cname, m[3], m[1]} unless callbacks.any? { |(n, _, _)| n == cname }
 end
 
 # Structs: typedef struct WGPUName { FIELDS } WGPUName;
 src.scan(/typedef\s+struct\s+(WGPU\w+)\s*\{(.*?)\}\s*WGPU\w+\s*;/m) do |m|
   cname = m[1]
+  tname = type_name(cname)
+  next if structs.any? { |(n, _)| n == tname }
+  body = m[2]
+
+  # Anonymous nested union (only WGPUNativeDisplayHandle.data in wgpu.h):
+  # lift it into a named Crystal union `<Struct><Field>` and leave a plain
+  # field of that (fictitious C) type behind, so the flat split below —
+  # and the C layout — stay intact.
+  body = body.gsub(/union\s*\{(.*?)\}\s*(\w+)\s*;/m) do |whole|
+    um = whole.match(/union\s*\{(.*?)\}\s*(\w+)\s*;/m).not_nil!
+    members = [] of {String, String}
+    um[1].split(';').each do |raw|
+      decl = raw.strip.gsub(/\s+/, " ")
+      next if decl.empty?
+      if md = decl.match(/^(.*?)(\w+)$/)
+        members << {field_name(md[2]), map_type(md[1])}
+      end
+    end
+    uname = "#{tname}#{um[2].capitalize}"
+    unions << {uname, members} unless unions.any? { |(n, _)| n == uname }
+    " WGPU#{uname} #{um[2]}; "
+  end
+
   fields = [] of {String, String}
-  m[2].split(';').each do |raw|
+  body.split(';').each do |raw|
     decl = raw.strip.gsub(/\s+/, " ")
     next if decl.empty?
-    # decl = "<type tokens...> <name>" (no arrays: verified against webgpu.h)
+    # decl = "<type tokens...> <name>" (no arrays: verified against headers)
     if md = decl.match(/^(.*?)(\w+)$/)
       type_part = md[1]
       name_part = md[2]
       fields << {field_name(name_part), map_type(type_part)}
     end
   end
-  structs << {type_name(cname), fields}
+  structs << {tname, fields}
 end
 
 # Functions: RET wgpuName(PARAMS);
-src.scan(/(?<![\w*])([\w\s]+?\**)\s+(wgpu\w+)\s*\((.*?)\)\s*;/m) do |m|
+# `\s*` before the name, not `\s+`: wgpu.h writes `void *wgpuDeviceGet...`.
+# But the name must not be glued to a word character either (`_wgpu_MAKE_...`
+# macro invocations in the headers would otherwise match).
+src.scan(/(?<![\w*])([\w\s]+?\**)(?<![\w_])\s*(wgpu\w+)\s*\((.*?)\)\s*;/m) do |m|
   ret = m[1]
   cname = m[2]
   params = m[3]
+  next if funcs.any? { |(_, cn, _, _)| cn == cname }
   cryname = snake(cname.lchop("wgpu"))
   cryname = "#{cryname}_" if KEYWORDS.includes?(cryname)
   funcs << {cryname, cname, params, ret}
@@ -225,7 +330,7 @@ io = String::Builder.new
 io << <<-HEADER
 # ====================================================================
 # GENERATED by scripts/generate_bindings.cr — DO NOT EDIT.
-# Source: wgpu-native #{VERSION} (webgpu.h)
+# Source: wgpu-native #{VERSION} (webgpu.h + wgpu.h)
 # Regenerate: crystal run scripts/generate_bindings.cr
 # ====================================================================
 require "./link"
@@ -237,6 +342,11 @@ lib LibWGPU
   alias ProcFn = -> Void
 
 HEADER
+
+aliases.each do |aname, atype|
+  io << "  alias #{aname} = #{atype}\n"
+end
+io << "\n" unless aliases.empty?
 
 io << "  # --- Constants ---\n"
 constants.each do |cname, cval|
@@ -272,6 +382,15 @@ callbacks.each do |name, params, ret|
 end
 io << "\n"
 
+unless unions.empty?
+  io << "  # --- Unions (anonymous nested unions, lifted) ---\n"
+  unions.each do |name, fields|
+    io << "  union #{name}\n"
+    fields.each { |fname, ftype| io << "    #{fname} : #{ftype}\n" }
+    io << "  end\n\n"
+  end
+end
+
 io << "  # --- Structs ---\n"
 structs.each do |name, fields|
   if fields.empty?
@@ -299,8 +418,10 @@ Process.run("crystal", ["tool", "format", OUT])
 puts "Generated #{OUT}"
 puts "  constants: #{constants.size}"
 puts "  handles:   #{handles.size}"
+puts "  aliases:   #{aliases.size}"
 puts "  enums:     #{enums.size}"
 puts "  bitflags:  #{flags.size}"
 puts "  callbacks: #{callbacks.size}"
+puts "  unions:    #{unions.size}"
 puts "  structs:   #{structs.size}"
 puts "  functions: #{funcs.size}"

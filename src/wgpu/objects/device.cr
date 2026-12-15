@@ -58,9 +58,40 @@ module WGPU
       Internal.features(supported)
     end
 
-    # True if `feature` is enabled on the device.
+    # True if `feature` is enabled on the device. This includes the
+    # wgpu-native features merged into `FeatureName` from wgpu.h
+    # (e.g. `LibWGPU::FeatureName::MultiDrawIndirectCount`).
     def has_feature?(feature : LibWGPU::FeatureName) : Bool
       LibWGPU.device_has_feature(handle, feature) != 0
+    end
+
+    # Polls the device (wgpu.h `wgpuDevicePoll`): with `wait: true`, blocks
+    # until the queue is empty — or until `submission_index` (from
+    # `Queue#submit_for_index`) completes; with `wait: false`, just reports
+    # whether the queue is already empty. Returns true if empty/done.
+    def poll(wait : Bool = false, submission_index : LibWGPU::SubmissionIndex? = nil) : Bool
+      WGPU.device_poll(handle, wait, submission_index)
+    end
+
+    # Starts a graphics-debugger capture (wgpu.h). Returns true if the
+    # capture started; pair with `#stop_graphics_debugger_capture`.
+    def start_graphics_debugger_capture : Bool
+      # Same Rust-bool ABI quirk as `WGPU.device_poll`: mask the garbage
+      # upper bytes of the C return value.
+      (LibWGPU.device_start_graphics_debugger_capture(handle) & 0xFF) != 0
+    end
+
+    # Stops a graphics-debugger capture started with
+    # `#start_graphics_debugger_capture`.
+    def stop_graphics_debugger_capture : Nil
+      LibWGPU.device_stop_graphics_debugger_capture(handle)
+    end
+
+    # The backend-native Metal device (`id<MTLDevice>`, borrowed: valid only
+    # while this device is alive, must not be released by the caller).
+    # Returns null on every non-Metal backend/platform.
+    def native_metal_device : Pointer(Void)
+      LibWGPU.device_get_native_metal_device(handle)
     end
 
     # ------------------------------------------------------------------
@@ -130,6 +161,89 @@ module WGPU
     # Yields a new shader module and releases it when the block exits.
     def create_shader_module(wgsl : String, label : String? = nil, &)
       create_shader_module(wgsl, label).use { |mod| yield mod }
+    end
+
+    # Compiles a WGSL source with `runtime_checks` (wgpu.h
+    # `wgpuDeviceCreateShaderModuleTrusted`): the `ShaderRuntimeChecks`
+    # flags tell wgpu which safety checks the shader was verified to
+    # satisfy (bounds checks, loop bounding, …); clearing a check the
+    # shader actually needs is undefined behavior territory — when in
+    # doubt, use `#create_shader_module`, which assumes none of them.
+    def create_shader_module_trusted(wgsl : String,
+                                     runtime_checks : LibWGPU::ShaderRuntimeChecks = LibWGPU::ShaderRuntimeChecks::None,
+                                     label : String? = nil) : ShaderModule
+      chain = LibWGPU::ChainedStruct.new(s_type: LibWGPU::SType::ShaderSourceWGSL)
+      source = LibWGPU::ShaderSourceWGSL.new(chain: chain, code: Internal.string_view(wgsl))
+      desc = LibWGPU::ShaderModuleDescriptor.new(
+        next_in_chain: pointerof(source).as(Pointer(LibWGPU::ChainedStruct)),
+        label: Internal.label_view(label),
+      )
+      checked do
+        ShaderModule.new(self, LibWGPU.device_create_shader_module_trusted(handle, pointerof(desc), runtime_checks), label)
+      end
+    end
+
+    # Yields a new shader module and releases it when the block exits.
+    def create_shader_module_trusted(wgsl : String,
+                                     runtime_checks : LibWGPU::ShaderRuntimeChecks = LibWGPU::ShaderRuntimeChecks::None,
+                                     label : String? = nil, &)
+      create_shader_module_trusted(wgsl, runtime_checks, label).use { |mod| yield mod }
+    end
+
+    # Creates a shader module directly from SPIR-V words (wgpu.h
+    # `wgpuDeviceCreateShaderModuleSpirV`). `source` is the binary as
+    # 32-bit words; pass a SPIR-V binary's bytes reinterpreted as words.
+    # The device must have SPIR-V passthrough support enabled (a native
+    # feature the C header does not expose as a `FeatureName` member yet),
+    # otherwise creation fails validation.
+    def create_shader_module_spirv(source : Slice(UInt32), label : String? = nil) : ShaderModule
+      desc = LibWGPU::ShaderModuleDescriptorSpirV.new(
+        label: Internal.label_view(label),
+        source_size: source.size.to_u32,
+        source: source.to_unsafe,
+      )
+      checked do
+        ShaderModule.new(self, LibWGPU.device_create_shader_module_spir_v(handle, pointerof(desc)), label)
+      end
+    end
+
+    # Yields a new shader module and releases it when the block exits.
+    def create_shader_module_spirv(source : Slice(UInt32), label : String? = nil, &)
+      create_shader_module_spirv(source, label).use { |mod| yield mod }
+    end
+
+    # Creates a shader module from GLSL source for `stage` (wgpu.h
+    # `ShaderSourceGLSL`), with optional preprocessor `defines`. GLSL is
+    # only accepted by backends that take it (e.g. GL, or SPIR-V
+    # passthrough setups); elsewhere creation fails validation.
+    def create_shader_module_glsl(code : String, stage : LibWGPU::ShaderStage,
+                                  defines : Array({String, String}) = [] of {String, String},
+                                  label : String? = nil) : ShaderModule
+      chain = LibWGPU::ChainedStruct.new(s_type: LibWGPU::SType::ShaderSourceGLSL)
+      defs = defines.map do |(name, value)|
+        LibWGPU::ShaderDefine.new(name: Internal.string_view(name), value: Internal.string_view(value))
+      end
+      source = LibWGPU::ShaderSourceGLSL.new(
+        chain: chain,
+        stage: stage,
+        code: Internal.string_view(code),
+        define_count: defs.size.to_u32,
+        defines: defs.to_unsafe,
+      )
+      desc = LibWGPU::ShaderModuleDescriptor.new(
+        next_in_chain: pointerof(source).as(Pointer(LibWGPU::ChainedStruct)),
+        label: Internal.label_view(label),
+      )
+      checked do
+        ShaderModule.new(self, LibWGPU.device_create_shader_module(handle, pointerof(desc)), label)
+      end
+    end
+
+    # Yields a new shader module and releases it when the block exits.
+    def create_shader_module_glsl(code : String, stage : LibWGPU::ShaderStage,
+                                  defines : Array({String, String}) = [] of {String, String},
+                                  label : String? = nil, &)
+      create_shader_module_glsl(code, stage, defines, label).use { |mod| yield mod }
     end
 
     # Allocates a buffer and uploads `data` (any typed Slice) into it.

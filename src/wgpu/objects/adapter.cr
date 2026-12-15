@@ -26,18 +26,25 @@ module WGPU
     # Requests a device, blocking (pumping the event loop) until wgpu answers.
     # Device loss and uncaptured errors are logged through `WGPU::Log` unless
     # you pass your own callbacks. Raises `WGPU::Error` on failure or timeout.
+    # `trace_path` (wgpu.h `DeviceExtras`) records all API calls to that
+    # directory for later replay/debugging. `required_features` enables
+    # optional (incl. wgpu-native) features on the device.
     def request_device(device_lost_callback : LibWGPU::DeviceLostCallback? = nil,
                        uncaptured_error_callback : LibWGPU::UncapturedErrorCallback? = nil,
-                       timeout : Time::Span = 5.seconds) : Device
-      raw = WGPU.request_device(@instance.to_unsafe, handle, device_lost_callback, uncaptured_error_callback, timeout)
+                       timeout : Time::Span = 5.seconds,
+                       trace_path : String? = nil,
+                       required_features : Enumerable(LibWGPU::FeatureName) = [] of LibWGPU::FeatureName) : Device
+      raw = WGPU.request_device(@instance.to_unsafe, handle, device_lost_callback, uncaptured_error_callback, timeout, trace_path, required_features)
       Device.new(self, raw)
     end
 
     # Yields a device and releases it (and its queue) when the block exits.
     def request_device(device_lost_callback : LibWGPU::DeviceLostCallback? = nil,
                        uncaptured_error_callback : LibWGPU::UncapturedErrorCallback? = nil,
-                       timeout : Time::Span = 5.seconds, &)
-      request_device(device_lost_callback, uncaptured_error_callback, timeout).use { |device| yield device }
+                       timeout : Time::Span = 5.seconds,
+                       trace_path : String? = nil,
+                       required_features : Enumerable(LibWGPU::FeatureName) = [] of LibWGPU::FeatureName, &)
+      request_device(device_lost_callback, uncaptured_error_callback, timeout, trace_path, required_features).use { |device| yield device }
     end
 
     # Vendor, device name, backend and type of the adapter.

@@ -45,6 +45,27 @@ module WGPU
       LibWGPU.command_encoder_clear_buffer(handle, buffer, offset.to_u64, size.to_u64)
     end
 
+    # Clears `texture` to zero (wgpu.h `wgpuCommandEncoderClearTexture`),
+    # restricted to the given subresource range (whole texture by default).
+    # Requires the texture to have `CopyDst` usage — and, on backends that
+    # gate it, the `ClearTexture` native feature enabled on the device;
+    # otherwise encoding fails validation at `#finish`.
+    def clear_texture(texture : Texture, *,
+                      aspect : LibWGPU::TextureAspect = LibWGPU::TextureAspect::All,
+                      base_mip_level : Int = 0,
+                      mip_level_count : Int = LibWGPU::MIP_LEVEL_COUNT_UNDEFINED,
+                      base_array_layer : Int = 0,
+                      array_layer_count : Int = LibWGPU::ARRAY_LAYER_COUNT_UNDEFINED) : Nil
+      range = LibWGPU::ImageSubresourceRange.new(
+        aspect: aspect,
+        base_mip_level: base_mip_level.to_u32,
+        mip_level_count: mip_level_count.to_u32,
+        base_array_layer: base_array_layer.to_u32,
+        array_layer_count: array_layer_count.to_u32,
+      )
+      LibWGPU.command_encoder_clear_texture(handle, texture, pointerof(range))
+    end
+
     # Copies texels from `buffer` into `texture`. `bytes_per_row` must be a
     # multiple of 256. The copy covers `width × height × depth_or_array_layers`
     # texels (the whole mip level 0 by default), starting at `origin`.

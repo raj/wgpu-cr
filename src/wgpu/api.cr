@@ -1,22 +1,8 @@
 require "log"
 
-# wgpu-native logging (from wgpu.h — not the standard webgpu.h the binding is
-# generated from, so declared here by hand).
-lib LibWGPU
-  enum LogLevel
-    Off   = 0
-    Error = 1
-    Warn  = 2
-    Info  = 3
-    Debug = 4
-    Trace = 5
-  end
-
-  alias LogCallback = (LogLevel, StringView, Void*) -> Void
-
-  fun set_log_callback = wgpuSetLogCallback(callback : LogCallback, userdata : Void*)
-  fun set_log_level = wgpuSetLogLevel(level : LogLevel)
-end
+# wgpu-native logging (`LibWGPU::LogLevel`, `LogCallback`,
+# `set_log_callback`/`set_log_level`) comes from the generated binding:
+# the generator now parses wgpu.h too, so nothing is declared by hand here.
 
 module WGPU
   # Error raised by the helpers when a wgpu request fails.
@@ -151,11 +137,71 @@ module WGPU
   end
 
   # ------------------------------------------------------------------
+  # wgpu-native extensions (wgpu.h)
+  # ------------------------------------------------------------------
+
+  # Raw `wgpuGetVersion` code: the first four numeric components of the
+  # wgpu-native version packed MSB-first, one byte each
+  # ("v29.0.1.1" -> 0x1D000101). Prefer the `NATIVE_VERSION` constant for
+  # display; this is the value the C library itself reports.
+  def self.native_version_code : UInt32
+    LibWGPU.get_version
+  end
+
+  # `native_version_code` decoded into its four components
+  # ({major, minor, patch, build}).
+  def self.native_version_parts : Tuple(UInt32, UInt32, UInt32, UInt32)
+    code = native_version_code
+    {(code >> 24) & 0xFF, (code >> 16) & 0xFF, (code >> 8) & 0xFF, code & 0xFF}
+  end
+
+  # Polls `device` (wgpu.h `wgpuDevicePoll`): with `wait: true`, blocks until
+  # the queue is empty (or until `submission_index`, as returned by
+  # `Queue#submit_for_index`, has completed); with `wait: false`, just
+  # reports whether the queue is already empty. Returns true if empty/done.
+  #
+  # ABI quirk: wgpu-native implements this returning a Rust `bool`, so only
+  # the low byte of the C `WGPUBool` return is meaningful (the upper bytes
+  # are garbage) — hence the `& 0xFF` mask below, verified against v29.
+  def self.device_poll(device : LibWGPU::Device, wait : Bool,
+                       submission_index : LibWGPU::SubmissionIndex? = nil) : Bool
+    idx : LibWGPU::SubmissionIndex = 0_u64
+    index_ptr : Pointer(LibWGPU::SubmissionIndex) = Pointer(LibWGPU::SubmissionIndex).null
+    if submission_index
+      idx = submission_index.not_nil!
+      index_ptr = pointerof(idx)
+    end
+    (LibWGPU.device_poll(device, wait ? 1_u32 : 0_u32, index_ptr) & 0xFF) != 0
+  end
+
+  # Snapshot of the instance's resource registries (`wgpuGenerateReport`):
+  # live/kept/released counts per resource type — handy in leak debugging.
+  def self.generate_report(instance : LibWGPU::Instance) : LibWGPU::GlobalReport
+    report = LibWGPU::GlobalReport.new
+    LibWGPU.generate_report(instance, pointerof(report))
+    report
+  end
+
+  # ------------------------------------------------------------------
   # Instance
   # ------------------------------------------------------------------
 
-  def self.create_instance : LibWGPU::Instance
-    inst = LibWGPU.create_instance(nil)
+  # Creates an instance, optionally with wgpu.h `InstanceExtras` chained in
+  # (backend selection, validation flags, DX12/GL options, display handle).
+  # The chain header of `instance_extras` is (re)stamped here; it is read
+  # synchronously during creation, so the caller's copy need not outlive
+  # this call beyond it.
+  def self.create_instance(instance_extras : LibWGPU::InstanceExtras? = nil) : LibWGPU::Instance
+    inst = if extras = instance_extras
+             extras.chain = LibWGPU::ChainedStruct.new(
+               next_: Pointer(LibWGPU::ChainedStruct).null,
+               s_type: LibWGPU::SType::InstanceExtras)
+             desc = LibWGPU::InstanceDescriptor.new(
+               next_in_chain: pointerof(extras).as(Pointer(LibWGPU::ChainedStruct)))
+             LibWGPU.create_instance(pointerof(desc))
+           else
+             LibWGPU.create_instance(nil)
+           end
     raise Error.new("wgpuCreateInstance returned NULL") if inst.null?
     inst
   end
@@ -250,13 +296,37 @@ module WGPU
   def self.request_device(instance : LibWGPU::Instance, adapter : LibWGPU::Adapter,
                           device_lost_callback : LibWGPU::DeviceLostCallback? = nil,
                           uncaptured_error_callback : LibWGPU::UncapturedErrorCallback? = nil,
-                          timeout : Time::Span = 5.seconds) : LibWGPU::Device
+                          timeout : Time::Span = 5.seconds,
+                          trace_path : String? = nil,
+                          required_features : Enumerable(LibWGPU::FeatureName) = [] of LibWGPU::FeatureName) : LibWGPU::Device
     # Box on the heap — see `request_adapter` / `Internal.wait_until` for why the
     # callback's `userdata1` must outlive a timed-out stack frame.
     result = Pointer(DeviceResult).malloc(1)
     result.value = DeviceResult.new
 
     descriptor = LibWGPU::DeviceDescriptor.new
+
+    # wgpu.h DeviceExtras: record every API call to a trace directory for
+    # later replay/debugging. The struct lives in this frame for the whole
+    # request (declared unconditionally, chained only when asked).
+    extras = LibWGPU::DeviceExtras.new
+    if trace_path
+      extras.chain = LibWGPU::ChainedStruct.new(
+        next_: Pointer(LibWGPU::ChainedStruct).null,
+        s_type: LibWGPU::SType::DeviceExtras)
+      extras.trace_path = string_view(trace_path)
+      descriptor.next_in_chain = pointerof(extras).as(Pointer(LibWGPU::ChainedStruct))
+    end
+
+    # Optional features to enable on the device — standard `FeatureName`
+    # values and the wgpu-native ones merged into the same enum from
+    # wgpu.h (e.g. `MultiDrawIndirectCount`, `ClearTexture`). Requesting
+    # an unsupported feature fails the request.
+    features = required_features.to_a
+    unless features.empty?
+      descriptor.required_feature_count = LibC::SizeT.new(features.size)
+      descriptor.required_features = features.to_unsafe
+    end
 
     # Default error plumbing: wgpu-native only delivers uncaptured errors and
     # device-loss through these callbacks, and the zeroed default ("no
@@ -299,8 +369,10 @@ module WGPU
                           device_lost_callback : LibWGPU::DeviceLostCallback? = nil,
                           uncaptured_error_callback : LibWGPU::UncapturedErrorCallback? = nil,
                           timeout : Time::Span = 5.seconds,
+                          trace_path : String? = nil,
+                          required_features : Enumerable(LibWGPU::FeatureName) = [] of LibWGPU::FeatureName,
                           & : LibWGPU::Device ->)
-    device = request_device(instance, adapter, device_lost_callback, uncaptured_error_callback, timeout)
+    device = request_device(instance, adapter, device_lost_callback, uncaptured_error_callback, timeout, trace_path, required_features)
     begin
       yield device
     ensure

@@ -82,6 +82,13 @@ module WGPU
       LibWGPU.texture_destroy(handle)
     end
 
+    # The backend-native Metal texture (`id<MTLTexture>`, borrowed: valid
+    # only while this texture is alive, must not be released by the caller).
+    # Returns null on every non-Metal backend/platform.
+    def native_metal_texture : Pointer(Void)
+      LibWGPU.texture_get_native_metal_texture(handle)
+    end
+
     private def release_handle : Nil
       LibWGPU.texture_release(@handle)
     end

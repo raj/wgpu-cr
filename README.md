@@ -14,7 +14,7 @@ The project exposes three levels:
 |-------|--------|-------------|
 | Object layer (**recommended**) | `WGPU::Instance`, `WGPU::Device`, `WGPU::Buffer`… | wgpu-py–style objects that own their handle: `device.create_buffer(…)`, automatic release, errors raised as exceptions. |
 | Static helpers | `WGPU.*` | Functions over raw handles (synchronous adapter/device requests, buffer mapping, compute helpers…). |
-| Low level (FFI) | `LibWGPU` | 1:1 binding to the WebGPU C API, **generated automatically** from `webgpu.h`. |
+| Low level (FFI) | `LibWGPU` | 1:1 binding to the WebGPU C API plus the wgpu-native extensions, **generated automatically** from `webgpu.h` + `wgpu.h`. |
 
 The levels interoperate: every object passes to `LibWGPU` functions as is
 (Crystal calls its `to_unsafe`), and `obj.to_unsafe` gives the handle to the
@@ -24,7 +24,7 @@ static helpers.
 
 ✅ Working today:
 - Automatic download of wgpu-native (lib + headers + spec).
-- Full FFI binding generation: **199 functions, 92 structs, 54 enums, 5 bitflags, 23 handles, 10 callbacks, 11 constants**.
+- Full FFI binding generation: **228 functions, 114 structs, 64 enums, 8 bitflags, 23 handles, 11 callbacks, 1 union, 11 constants** (from `webgpu.h` + `wgpu.h`). Extension enum values are merged into the standard enums they extend (`FeatureName`, `SType`, `TextureFormat`, …), so native features are queried/enabled like standard ones.
 - ✅ **Object layer** (see below): buffers (synchronous mapping), textures,
   samplers, bind groups, compute and render pipelines, command encoders,
   compute/render passes, render bundles, surfaces — with automatic release and
@@ -35,11 +35,11 @@ static helpers.
 - **Windowed rendering** — a triangle in a GLFW window via a Metal surface (macOS)
   or a Wayland / X11 surface (Linux).
 - Log forwarding: `wgpuSetLogCallback`/`wgpuSetLogLevel` (wgpu.h) + `WGPU.set_log_stderr(level)`.
+- ✅ **Native `wgpu.h` extensions**: complete FFI binding (device poll, queue submit-for-index + timestamp period, adapter enumeration, resource report, SPIR-V/GLSL/trusted shader modules, `InstanceExtras`/`DeviceExtras` — backend selection, validation flags, API tracing — multi-draw indirect, clear-texture, pipeline-statistics/timestamp-in-pass encoding, graphics-debugger capture, borrowed Metal handles), with object-layer wrappers where they are safe: `Device#poll`, `Queue#submit_for_index`/`#timestamp_period`, `Instance#enumerate_adapters`, `Adapter#request_device(required_features:)`, `CommandEncoder#clear_texture`, render-pass multi-draws. Pipeline-statistics/timestamp pass functions and the Metal getters stay at the FFI level (there is no query-set wrapper yet, and Metal handles are borrowed pointers).
 
 🚧 Coming next:
 - Windows (HWND) surfaces: `instance.create_surface(hinstance:, hwnd:)` exists but is untested.
 - Query sets (occlusion, timestamps), async pipeline creation, shader compilation info.
-- Bindings for the native `wgpu.h` extensions (DevicePoll, etc.).
 
 ## Requirements
 
@@ -86,7 +86,7 @@ Variables: `WGPU_NATIVE_VERSION`, `WGPU_NATIVE_BUILD` (`release`/`debug`),
 ### Regenerating the binding
 
 The binding is generated from `vendor/wgpu-native/include/webgpu/webgpu.h`
-(the ABI source of truth):
+and `wgpu.h` (its native extensions; together the ABI source of truth):
 
 ```sh
 crystal run scripts/generate_bindings.cr   # writes src/wgpu/native.cr
@@ -154,7 +154,11 @@ stubs that abort the process: every `wgpu*SetLabel`, `wgpuDeviceGetAdapterInfo`,
 `wgpuTextureGetTextureBindingViewDimension`, `wgpuInstanceWaitAny`,
 `wgpuHasInstanceFeature`. The object layer never calls them (labels are set at
 creation, the map state is tracked in Crystal, mapped ranges are copied through
-`GetMappedRange`…); avoid them when using `LibWGPU` directly.
+`GetMappedRange`…); avoid them when using `LibWGPU` directly. One ABI
+quirk: `wgpuDevicePoll` (and the graphics-debugger capture starter) return
+a Rust `bool`, so only the low byte of the C `WGPUBool` result is valid —
+the `Device#poll` / capture wrappers mask it; raw `LibWGPU` callers should
+do `(result & 0xFF) != 0` too.
 
 ## Example — compute
 
@@ -215,7 +219,7 @@ Design notes and the implementation plan of the object layer:
 
 ```
 scripts/download_wgpu.sh      # fetches wgpu-native (lib + headers + spec)
-scripts/generate_bindings.cr  # webgpu.h -> src/wgpu/native.cr (lib LibWGPU)
+scripts/generate_bindings.cr  # webgpu.h + wgpu.h -> src/wgpu/native.cr (lib LibWGPU)
 src/wgpu.cr                   # entry point (require "wgpu")
 src/wgpu/native.cr            # generated FFI binding (do not edit)
 src/wgpu/link.cr              # generated link flags (do not edit)
@@ -231,10 +235,11 @@ examples/lib_glfw.cr         # GLFW + platform glue for the window example
 vendor/wgpu-native/           # downloaded artifacts (gitignored)
 ```
 
-The generator parses the C header directly (it is regular and itself
-generated): it extracts handles, enums, bitflags, callbacks, structs and
-functions, then emits a `lib LibWGPU` whose memory layout matches the C ABI
-exactly.
+The generator parses the C headers directly (they are regular and
+themselves generated): it extracts handles, enums, bitflags, callbacks,
+structs, unions and functions, merges the wgpu.h enum extensions into the
+standard enums they extend, then emits a `lib LibWGPU` whose memory layout
+matches the C ABI exactly.
 
 ## macOS / linker note
 

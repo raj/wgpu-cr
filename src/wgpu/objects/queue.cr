@@ -70,6 +70,48 @@ module WGPU
       LibWGPU.queue_submit(handle, LibC::SizeT.new(cmds.size), cmds.to_unsafe)
     end
 
+    # Like `#submit`, but returns the submission index (wgpu.h
+    # `wgpuQueueSubmitForIndex`) identifying this batch: pass it to
+    # `Device#poll` to wait for exactly this work.
+    #
+    #   index = queue.submit_for_index(encoder.finish)
+    #   device.poll(wait: true, submission_index: index)
+    def submit_for_index(*command_buffers : CommandBuffer) : LibWGPU::SubmissionIndex
+      submit_for_index(command_buffers)
+    end
+
+    # :ditto:
+    def submit_for_index(command_buffers : Enumerable(CommandBuffer)) : LibWGPU::SubmissionIndex
+      cmds = command_buffers.to_a
+      cmds.each { |cmd| Internal.check_submittable(cmd.used_buffers, "Queue#submit_for_index") }
+      raw = cmds.map(&.to_unsafe)
+      LibWGPU.queue_submit_for_index(handle, LibC::SizeT.new(raw.size), raw.to_unsafe)
+    ensure
+      cmds.try &.each(&.release)
+    end
+
+    # :ditto: (raw handles; the caller keeps ownership of them)
+    def submit_for_index(command_buffers : Enumerable(LibWGPU::CommandBuffer)) : LibWGPU::SubmissionIndex
+      cmds = command_buffers.to_a
+      LibWGPU.queue_submit_for_index(handle, LibC::SizeT.new(cmds.size), cmds.to_unsafe)
+    end
+
+    # The queue's timestamp period in nanoseconds (wgpu.h): multiply a raw
+    # timestamp-query value by this to get nanoseconds. (With the
+    # automatic-timestamp-normalization instance flag it is always 1.0.)
+    def timestamp_period : Float32
+      LibWGPU.queue_get_timestamp_period(handle)
+    end
+
+    # The backend-native Metal command queue (`id<MTLCommandQueue>`,
+    # borrowed: valid only while this queue is alive, must not be released
+    # by the caller). Returns null on non-Metal backends. (In v29 the
+    # wgpu-hal accessor behind it is unavailable, so this is null even on
+    # Metal until upstream exposes it again.)
+    def native_metal_command_queue : Pointer(Void)
+      LibWGPU.queue_get_native_metal_command_queue(handle)
+    end
+
     # Uploads `data` (any typed Slice) into `texture`. `bytes_per_row` is the
     # stride of `data` (no 256 alignment needed here, unlike buffer copies).
     # Covers the whole mip level 0 by default, starting at `origin`.

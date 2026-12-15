@@ -193,6 +193,43 @@ module WGPU
       execute_bundles(bundles)
     end
 
+    # Draws `count` indirect draws read from `buffer` (`Indirect` usage) at
+    # `offset`, in one call (wgpu.h `wgpuRenderPassEncoderMultiDrawIndirect`)
+    # instead of one `#draw_indirect` per draw.
+    def multi_draw_indirect(buffer : Buffer, count : Int, offset : Int = 0) : Nil
+      track(buffer)
+      LibWGPU.render_pass_encoder_multi_draw_indirect(handle, buffer, offset.to_u64, count.to_u32)
+    end
+
+    # Indexed variant of `#multi_draw_indirect`.
+    def multi_draw_indexed_indirect(buffer : Buffer, count : Int, offset : Int = 0) : Nil
+      track(buffer)
+      LibWGPU.render_pass_encoder_multi_draw_indexed_indirect(handle, buffer, offset.to_u64, count.to_u32)
+    end
+
+    # Like `#multi_draw_indirect`, but the draw count itself is read from
+    # `count_buffer` at `count_buffer_offset` (clamped to `max_count`; the
+    # indirect `buffer` must be sized for `max_count` entries, as wgpu
+    # validates against the maximum, not the runtime value)
+    # (wgpu.h `…MultiDrawIndirectCount`, needs the
+    # `FeatureName::MultiDrawIndirectCount` native feature).
+    def multi_draw_indirect_count(buffer : Buffer, count_buffer : Buffer, max_count : Int,
+                                  offset : Int = 0, count_buffer_offset : Int = 0) : Nil
+      track(buffer)
+      track(count_buffer)
+      LibWGPU.render_pass_encoder_multi_draw_indirect_count(handle, buffer, offset.to_u64,
+        count_buffer, count_buffer_offset.to_u64, max_count.to_u32)
+    end
+
+    # Indexed variant of `#multi_draw_indirect_count`.
+    def multi_draw_indexed_indirect_count(buffer : Buffer, count_buffer : Buffer, max_count : Int,
+                                          offset : Int = 0, count_buffer_offset : Int = 0) : Nil
+      track(buffer)
+      track(count_buffer)
+      LibWGPU.render_pass_encoder_multi_draw_indexed_indirect_count(handle, buffer, offset.to_u64,
+        count_buffer, count_buffer_offset.to_u64, max_count.to_u32)
+    end
+
     # Ends the pass. The pass encoder is consumed (released here).
     def end_pass : Nil
       LibWGPU.render_pass_encoder_end(handle)
