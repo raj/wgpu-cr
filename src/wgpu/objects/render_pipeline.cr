@@ -155,6 +155,24 @@ module WGPU
       checked { RenderPipeline.new(self, LibWGPU.device_create_render_pipeline(handle, pointerof(desc)), label) }
     end
 
+    # Asynchronous render-pipeline creation, mirroring
+    # `wgpuDeviceCreateRenderPipelineAsync` (see
+    # `Device#create_compute_pipeline_async`): in wgpu-native v29 the C
+    # async entry point is an `unimplemented!()` stub that aborts the
+    # process, so this currently delegates to the synchronous creation
+    # above and blocks until the pipeline is ready. Same parameters and
+    # result; the implementation will switch to the real entry point when
+    # upstream provides it.
+    def create_render_pipeline_async(vertex : VertexState, fragment : FragmentState? = nil, *,
+                                     layout : PipelineLayout? = nil,
+                                     primitive : PrimitiveState = PrimitiveState.new,
+                                     depth_stencil : DepthStencilState? = nil,
+                                     multisample : MultisampleState = MultisampleState.new,
+                                     label : String? = nil) : RenderPipeline
+      create_render_pipeline(vertex, fragment, layout: layout, primitive: primitive,
+        depth_stencil: depth_stencil, multisample: multisample, label: label)
+    end
+
     # Creates an encoder recording a `RenderBundle` for render passes whose
     # attachments have these formats and sample count.
     def create_render_bundle_encoder(color_formats : Array(LibWGPU::TextureFormat),

@@ -128,6 +128,27 @@ module WGPU
       LibWGPU.compute_pass_encoder_dispatch_workgroups_indirect(handle, buffer, offset.to_u64)
     end
 
+    # Writes the GPU timestamp into slot `query_index` of `query_set` at
+    # this point of the pass (wgpu.h; needs the native
+    # `TimestampQueryInsidePasses` feature on the device).
+    def write_timestamp(query_set : QuerySet, query_index : Int) : Nil
+      LibWGPU.compute_pass_encoder_write_timestamp(handle, query_set, query_index.to_u32)
+    end
+
+    # Starts pipeline-statistics counting into slot `query_index` of a
+    # pipeline-statistics `query_set` (wgpu.h; needs the native
+    # `PipelineStatisticsQuery` feature). Pair with
+    # `#end_pipeline_statistics_query`, then resolve the set.
+    def begin_pipeline_statistics_query(query_set : QuerySet, query_index : Int) : Nil
+      LibWGPU.compute_pass_encoder_begin_pipeline_statistics_query(handle, query_set, query_index.to_u32)
+    end
+
+    # Stops pipeline-statistics counting started by
+    # `#begin_pipeline_statistics_query`.
+    def end_pipeline_statistics_query : Nil
+      LibWGPU.compute_pass_encoder_end_pipeline_statistics_query(handle)
+    end
+
     # Ends the pass. The pass encoder is consumed (released here).
     def end_pass : Nil
       LibWGPU.compute_pass_encoder_end(handle)
@@ -230,6 +251,27 @@ module WGPU
         count_buffer, count_buffer_offset.to_u64, max_count.to_u32)
     end
 
+    # Writes the GPU timestamp into slot `query_index` of `query_set` at
+    # this point of the pass (wgpu.h; needs the native
+    # `TimestampQueryInsidePasses` feature on the device).
+    def write_timestamp(query_set : QuerySet, query_index : Int) : Nil
+      LibWGPU.render_pass_encoder_write_timestamp(handle, query_set, query_index.to_u32)
+    end
+
+    # Starts pipeline-statistics counting into slot `query_index` of a
+    # pipeline-statistics `query_set` (wgpu.h; needs the native
+    # `PipelineStatisticsQuery` feature). Pair with
+    # `#end_pipeline_statistics_query`, then resolve the set.
+    def begin_pipeline_statistics_query(query_set : QuerySet, query_index : Int) : Nil
+      LibWGPU.render_pass_encoder_begin_pipeline_statistics_query(handle, query_set, query_index.to_u32)
+    end
+
+    # Stops pipeline-statistics counting started by
+    # `#begin_pipeline_statistics_query`.
+    def end_pipeline_statistics_query : Nil
+      LibWGPU.render_pass_encoder_end_pipeline_statistics_query(handle)
+    end
+
     # Ends the pass. The pass encoder is consumed (released here).
     def end_pass : Nil
       LibWGPU.render_pass_encoder_end(handle)
@@ -298,8 +340,14 @@ module WGPU
 
   class CommandEncoder
     # Starts a compute pass. End it with `ComputePassEncoder#end_pass`.
-    def begin_compute_pass(label : String? = nil) : ComputePassEncoder
-      desc = LibWGPU::ComputePassDescriptor.new(label: Internal.label_view(label))
+    # `timestamp_writes` stamps the pass boundaries into a timestamp query
+    # set (needs the `TimestampQuery` feature on the device).
+    def begin_compute_pass(label : String? = nil, timestamp_writes : TimestampWrites? = nil) : ComputePassEncoder
+      tw = timestamp_writes.try { |w| Internal.pass_timestamp_writes(w) } || LibWGPU::PassTimestampWrites.new
+      desc = LibWGPU::ComputePassDescriptor.new(
+        label: Internal.label_view(label),
+        timestamp_writes: timestamp_writes ? pointerof(tw) : Pointer(LibWGPU::PassTimestampWrites).null,
+      )
       ComputePassEncoder.new(self, LibWGPU.command_encoder_begin_compute_pass(handle, pointerof(desc)), label)
     end
 
@@ -311,8 +359,8 @@ module WGPU
     #     pass.set_bind_group(0, bind_group)
     #     pass.dispatch_workgroups(4)
     #   end
-    def begin_compute_pass(label : String? = nil, &)
-      pass = begin_compute_pass(label)
+    def begin_compute_pass(label : String? = nil, timestamp_writes : TimestampWrites? = nil, &)
+      pass = begin_compute_pass(label, timestamp_writes)
       begin
         result = yield pass
         pass.end_pass
@@ -324,17 +372,27 @@ module WGPU
 
     # Starts a render pass drawing into `color_attachments` (and the optional
     # depth/stencil attachment). End it with `RenderPassEncoder#end_pass`.
+    # `occlusion_query_set` collects per-draw fragment counts that pass the
+    # depth/stencil tests into a one-slot-per-draw occlusion set;
+    # `timestamp_writes` stamps the pass boundaries into a timestamp set
+    # (needs the `TimestampQuery` feature). Resolve either with
+    # `CommandEncoder#resolve_query_set` afterwards.
     def begin_render_pass(color_attachments : Enumerable(ColorAttachment),
                           depth_stencil_attachment : DepthStencilAttachment? = nil,
-                          label : String? = nil) : RenderPassEncoder
+                          label : String? = nil,
+                          occlusion_query_set : QuerySet? = nil,
+                          timestamp_writes : TimestampWrites? = nil) : RenderPassEncoder
       colors = color_attachments.to_a.map { |att| Internal.color_attachment(att) }
       depth = depth_stencil_attachment.try { |att| Internal.depth_stencil_attachment(att) } ||
               LibWGPU::RenderPassDepthStencilAttachment.new
+      tw = timestamp_writes.try { |w| Internal.pass_timestamp_writes(w) } || LibWGPU::PassTimestampWrites.new
       desc = LibWGPU::RenderPassDescriptor.new(
         label: Internal.label_view(label),
         color_attachment_count: LibC::SizeT.new(colors.size),
         color_attachments: colors.to_unsafe,
         depth_stencil_attachment: depth_stencil_attachment ? pointerof(depth) : Pointer(LibWGPU::RenderPassDepthStencilAttachment).null,
+        occlusion_query_set: occlusion_query_set ? occlusion_query_set.to_unsafe : Internal.null(LibWGPU::QuerySet),
+        timestamp_writes: timestamp_writes ? pointerof(tw) : Pointer(LibWGPU::PassTimestampWrites).null,
       )
       RenderPassEncoder.new(self, LibWGPU.command_encoder_begin_render_pass(handle, pointerof(desc)), label)
     end
@@ -348,8 +406,10 @@ module WGPU
     #   end
     def begin_render_pass(color_attachments : Enumerable(ColorAttachment),
                           depth_stencil_attachment : DepthStencilAttachment? = nil,
-                          label : String? = nil, &)
-      pass = begin_render_pass(color_attachments, depth_stencil_attachment, label)
+                          label : String? = nil,
+                          occlusion_query_set : QuerySet? = nil,
+                          timestamp_writes : TimestampWrites? = nil, &)
+      pass = begin_render_pass(color_attachments, depth_stencil_attachment, label, occlusion_query_set, timestamp_writes)
       begin
         result = yield pass
         pass.end_pass

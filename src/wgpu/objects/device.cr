@@ -302,6 +302,44 @@ module WGPU
       checked { Sampler.new(self, LibWGPU.device_create_sampler(handle, pointerof(desc)), label) }
     end
 
+    # Creates a query set of `count` slots of the given `type` (occlusion,
+    # timestamp, or pipeline statistics). Timestamp sets need the
+    # `TimestampQuery` feature enabled on the device and
+    # pipeline-statistics sets `PipelineStatisticsQuery` — creation fails
+    # validation otherwise. For a pipeline-statistics set,
+    # `pipeline_statistics` lists the counters to collect per query (one
+    # resolved `UInt64` each); it is ignored for other types. Reading
+    # results back: `CommandEncoder#resolve_query_set` into a
+    # `QueryResolve` buffer, then read the buffer.
+    #
+    #   queries = device.create_query_set(LibWGPU::QueryType::Occlusion, 1)
+    def create_query_set(type : LibWGPU::QueryType, count : Int,
+                         pipeline_statistics : Array(LibWGPU::PipelineStatisticName)? = nil,
+                         label : String? = nil) : QuerySet
+      desc = LibWGPU::QuerySetDescriptor.new(
+        label: Internal.label_view(label),
+        type_: type,
+        count: count.to_u32,
+      )
+      # wgpu.h extras, declared in this frame so they outlive the call.
+      stats = pipeline_statistics || [] of LibWGPU::PipelineStatisticName
+      extras = LibWGPU::QuerySetDescriptorExtras.new
+      if type == LibWGPU::QueryType::PipelineStatistics
+        extras.chain = LibWGPU::ChainedStruct.new(s_type: LibWGPU::SType::QuerySetDescriptorExtras)
+        extras.pipeline_statistics = stats.to_unsafe
+        extras.pipeline_statistic_count = LibC::SizeT.new(stats.size)
+        desc.next_in_chain = pointerof(extras).as(Pointer(LibWGPU::ChainedStruct))
+      end
+      checked { QuerySet.new(self, LibWGPU.device_create_query_set(handle, pointerof(desc)), label) }
+    end
+
+    # Yields a new query set and releases it when the block exits.
+    def create_query_set(type : LibWGPU::QueryType, count : Int,
+                         pipeline_statistics : Array(LibWGPU::PipelineStatisticName)? = nil,
+                         label : String? = nil, &)
+      create_query_set(type, count, pipeline_statistics, label).use { |qs| yield qs }
+    end
+
     # Creates a bind group layout from entries built with `WGPU::LayoutEntry`.
     def create_bind_group_layout(entries : Enumerable(LibWGPU::BindGroupLayoutEntry), label : String? = nil) : BindGroupLayout
       list = entries.to_a
@@ -351,6 +389,20 @@ module WGPU
         raw = WGPU.create_compute_pipeline(handle, shader.to_unsafe, entry_point, raw_layout, label)
         ComputePipeline.new(self, raw, label)
       end
+    end
+
+    # Asynchronous pipeline creation, mirroring
+    # `wgpuDeviceCreateComputePipelineAsync`: the pipeline is delivered
+    # through the same error checking as `#create_compute_pipeline` and
+    # returned directly. NOTE: in wgpu-native v29 the C async entry points
+    # are `unimplemented!()` stubs that abort the process, so this wrapper
+    # currently creates the pipeline synchronously (it blocks until ready,
+    # exactly like `#create_compute_pipeline`) rather than calling them.
+    # The signature is stable either way: when upstream implements the
+    # entry points, this will switch to them without an API change.
+    def create_compute_pipeline_async(shader : ShaderModule, entry_point : String = "main",
+                                      layout : PipelineLayout? = nil, label : String? = nil) : ComputePipeline
+      create_compute_pipeline(shader, entry_point, layout, label)
     end
 
     # Creates an encoder to record copies and passes (see `CommandEncoder`).

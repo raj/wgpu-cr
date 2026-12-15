@@ -66,6 +66,30 @@ module WGPU
       LibWGPU.command_encoder_clear_texture(handle, texture, pointerof(range))
     end
 
+    # Writes the GPU timestamp into slot `query_index` of a timestamp
+    # `query_set` at this point of the command stream. Requires the native
+    # `TimestampQueryInsideEncoders` feature on the device (it implies
+    # `TimestampQuery`); resolve the set afterwards
+    # (`#resolve_query_set`) and multiply by `Queue#timestamp_period`.
+    def write_timestamp(query_set : QuerySet, query_index : Int) : Nil
+      LibWGPU.command_encoder_write_timestamp(handle, query_set, query_index.to_u32)
+    end
+
+    # Resolves `query_count` slots of `query_set` (from `first_query`) into
+    # `destination` at `destination_offset` — one `UInt64` per slot (per
+    # statistic for pipeline-statistics sets). `destination` needs
+    # `QueryResolve` usage — and, with wgpu-native/Vulkan, `CopyDst` too
+    # (without it the submission never completes), plus `CopySrc` to read
+    # it back. Resolving a slot that was never written is a validation
+    # error at `#finish`.
+    def resolve_query_set(query_set : QuerySet, destination : Buffer,
+                          first_query : Int = 0, query_count : Int = query_set.count.to_i,
+                          destination_offset : Int = 0) : Nil
+      track(destination)
+      LibWGPU.command_encoder_resolve_query_set(handle, query_set, first_query.to_u32,
+        query_count.to_u32, destination, destination_offset.to_u64)
+    end
+
     # Copies texels from `buffer` into `texture`. `bytes_per_row` must be a
     # multiple of 256. The copy covers `width × height × depth_or_array_layers`
     # texels (the whole mip level 0 by default), starting at `origin`.

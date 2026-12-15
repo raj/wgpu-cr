@@ -35,11 +35,11 @@ static helpers.
 - **Windowed rendering** — a triangle in a GLFW window via a Metal surface (macOS)
   or a Wayland / X11 surface (Linux).
 - Log forwarding: `wgpuSetLogCallback`/`wgpuSetLogLevel` (wgpu.h) + `WGPU.set_log_stderr(level)`.
-- ✅ **Native `wgpu.h` extensions**: complete FFI binding (device poll, queue submit-for-index + timestamp period, adapter enumeration, resource report, SPIR-V/GLSL/trusted shader modules, `InstanceExtras`/`DeviceExtras` — backend selection, validation flags, API tracing — multi-draw indirect, clear-texture, pipeline-statistics/timestamp-in-pass encoding, graphics-debugger capture, borrowed Metal handles), with object-layer wrappers where they are safe: `Device#poll`, `Queue#submit_for_index`/`#timestamp_period`, `Instance#enumerate_adapters`, `Adapter#request_device(required_features:)`, `CommandEncoder#clear_texture`, render-pass multi-draws. Pipeline-statistics/timestamp pass functions and the Metal getters stay at the FFI level (there is no query-set wrapper yet, and Metal handles are borrowed pointers).
+- ✅ **Native `wgpu.h` extensions**: complete FFI binding (device poll, queue submit-for-index + timestamp period, adapter enumeration, resource report, SPIR-V/GLSL/trusted shader modules, `InstanceExtras`/`DeviceExtras` — backend selection, validation flags, API tracing — multi-draw indirect, clear-texture, pipeline-statistics/timestamp-in-pass encoding, graphics-debugger capture, borrowed Metal handles), with object-layer wrappers where they are safe: `Device#poll`, `Queue#submit_for_index`/`#timestamp_period`, `Instance#enumerate_adapters`, `Adapter#request_device(required_features:)`, `CommandEncoder#clear_texture`, render-pass multi-draws. (Metal handles are borrowed pointers.)
+- ✅ **Query sets**: occlusion, timestamp (encoder writes, pass `TimestampWrites`, in-pass writes) and pipeline-statistics sets — `Device#create_query_set`, `CommandEncoder#resolve_query_set`/`#write_timestamp`, pass statistics queries (tested headless where the platform/driver cooperates; see the occlusion note below). **Async pipeline creation** wrappers (`Device#create_*_pipeline_async`) and `ShaderModule#compilation_info` are in place but backed by the v29 stub situation described below.
 
 🚧 Coming next:
 - Windows (HWND) surfaces: `instance.create_surface(hinstance:, hwnd:)` exists but is untested.
-- Query sets (occlusion, timestamps), async pipeline creation, shader compilation info.
 
 ## Requirements
 
@@ -152,9 +152,20 @@ stubs that abort the process: every `wgpu*SetLabel`, `wgpuDeviceGetAdapterInfo`,
 `wgpuInstanceHasWGSLLanguageFeature` / `GetWGSLLanguageFeatures`,
 `wgpuBufferGetMapState`, `wgpuBufferRead/WriteMappedRange`,
 `wgpuTextureGetTextureBindingViewDimension`, `wgpuInstanceWaitAny`,
-`wgpuHasInstanceFeature`. The object layer never calls them (labels are set at
-creation, the map state is tracked in Crystal, mapped ranges are copied through
-`GetMappedRange`…); avoid them when using `LibWGPU` directly. One ABI
+`wgpuHasInstanceFeature`, `wgpuDeviceCreate{Compute,Render}PipelineAsync`,
+`wgpuShaderModuleGetCompilationInfo`. The object layer never calls them
+(labels are set at creation, the map state is tracked in Crystal, mapped
+ranges are copied through `GetMappedRange`…); avoid them when using
+`LibWGPU` directly. Two consequences: `Device#create_*_pipeline_async`
+currently creates synchronously (blocking, same result — the signature
+will switch to the real entry points unchanged when upstream implements
+them), and `ShaderModule#compilation_info` raises `WGPU::Error` instead
+of returning diagnostics (shader errors are raised at creation as
+`WGPU::ValidationError` with wgpu's message). Separately, submitting a
+command buffer that uses an *occlusion* query currently hangs on Mesa
+lavapipe (encoding and `finish` succeed; completion never signals —
+verified locally), while timestamp and pipeline-statistics queries work;
+the spec therefore asserts occlusion encoding/resolve only. One ABI
 quirk: `wgpuDevicePoll` (and the graphics-debugger capture starter) return
 a Rust `bool`, so only the low byte of the C `WGPUBool` result is valid —
 the `Device#poll` / capture wrappers mask it; raw `LibWGPU` callers should

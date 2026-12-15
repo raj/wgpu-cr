@@ -558,6 +558,17 @@ module WGPU
     end
   end
 
+  # `create_compute_pipeline` through the async API shape. NOTE: the C
+  # entry point `wgpuDeviceCreateComputePipelineAsync` is an
+  # `unimplemented!()` stub in wgpu-native v29 (calling it aborts), so this
+  # delegates to the synchronous creation above and blocks until ready.
+  def self.create_compute_pipeline_async(device : LibWGPU::Device, mod : LibWGPU::ShaderModule,
+                                         entry_point : String = "main",
+                                         layout : LibWGPU::PipelineLayout = WGPU.null(LibWGPU::PipelineLayout),
+                                         label : String? = nil) : LibWGPU::ComputePipeline
+    create_compute_pipeline(device, mod, entry_point, layout, label)
+  end
+
   # Returns the auto-derived bind group layout of a compute pipeline for `group`.
   def self.compute_bind_group_layout(pipeline : LibWGPU::ComputePipeline, group : UInt32 = 0_u32) : LibWGPU::BindGroupLayout
     layout = LibWGPU.compute_pipeline_get_bind_group_layout(pipeline, group)
