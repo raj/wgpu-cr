@@ -102,10 +102,9 @@ module WGPU
       st = LibWGPU::SurfaceTexture.new
       LibWGPU.surface_get_current_texture(handle, pointerof(st))
       @last_status = st.status
-      case st.status
-      when .success_optimal?, .success_suboptimal?
+      if st.status.success_optimal? || st.status.success_suboptimal?
         Texture.new(device, st.texture)
-      when .timeout?, .outdated?, .lost?, .occluded?
+      elsif Internal.skip_surface_frame?(st.status)
         LibWGPU.texture_release(st.texture) unless st.texture.null?
         nil
       else
@@ -201,6 +200,13 @@ module WGPU
   module Internal
     def chain(s_type : LibWGPU::SType) : LibWGPU::ChainedStruct
       LibWGPU::ChainedStruct.new(s_type: s_type)
+    end
+
+    # True when a `SurfaceTexture` status means "no frame available right
+    # now, skip this one" (vs. a fatal error): `Timeout`, `Outdated`,
+    # `Lost`, and the wgpu-native `Occluded` extension status.
+    def skip_surface_frame?(status : LibWGPU::SurfaceGetCurrentTextureStatus) : Bool
+      status.timeout? || status.outdated? || status.lost? || status.occluded?
     end
   end
 end

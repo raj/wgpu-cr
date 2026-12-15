@@ -20,7 +20,7 @@ jobs:
       - name: Install a software Vulkan adapter (lavapipe)
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools libvulkan1
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools libvulkan1 libglfw3-dev xvfb
 
       # link.cr is generated (gitignored); the native lib must be present to link
       # against. Pin the same wgpu-native version the committed bindings + ABI specs
@@ -33,3 +33,21 @@ jobs:
 
       - name: Run specs
         run: crystal spec
+
+      # The specs do not compile the examples (or the windowed surface
+      # path in triangle*.cr); build them all so example/bit-rot and
+      # unwrapped-but-referenced APIs are caught here.
+      - name: Build examples
+        run: |
+          for example in compute compute_wrapped compute_oo triangle triangle_oo; do
+            crystal build examples/$example.cr -o /tmp/wgpu-cr-$example
+          done
+
+      # Windowed smoke test: Xvfb provides an X11 display and the examples
+      # auto-quit after WGPU_FRAMES frames. Exercises the real surface path
+      # (create_surface/configure/current_texture/present on lavapipe)
+      # that the headless specs cannot reach.
+      - name: Windowed triangle smoke test (Xvfb)
+        run: |
+          WGPU_FRAMES=3 timeout 60 xvfb-run -a /tmp/wgpu-cr-triangle_oo
+          WGPU_FRAMES=3 timeout 60 xvfb-run -a /tmp/wgpu-cr-triangle

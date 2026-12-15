@@ -13,6 +13,16 @@ describe WGPU::Internal do
     WGPU::PENDING_TIMEOUT_MUTEX.should be(WGPU::Internal::PENDING_TIMEOUT_MUTEX)
   end
 
+  it "classifies surface texture statuses that skip a frame (incl. Occluded)" do
+    WGPU::Internal.skip_surface_frame?(LibWGPU::SurfaceGetCurrentTextureStatus::Timeout).should be_true
+    WGPU::Internal.skip_surface_frame?(LibWGPU::SurfaceGetCurrentTextureStatus::Outdated).should be_true
+    WGPU::Internal.skip_surface_frame?(LibWGPU::SurfaceGetCurrentTextureStatus::Lost).should be_true
+    WGPU::Internal.skip_surface_frame?(LibWGPU::SurfaceGetCurrentTextureStatus::Occluded).should be_true
+    WGPU::Internal.skip_surface_frame?(LibWGPU::SurfaceGetCurrentTextureStatus::SuccessOptimal).should be_false
+    WGPU::Internal.skip_surface_frame?(LibWGPU::SurfaceGetCurrentTextureStatus::SuccessSuboptimal).should be_false
+    WGPU::Internal.skip_surface_frame?(LibWGPU::SurfaceGetCurrentTextureStatus::Error).should be_false
+  end
+
   it "builds label views (bytes for a String, empty for nil)" do
     label = "my label"
     WGPU::Internal.view_to_s(WGPU::Internal.label_view(label)).should eq("my label")

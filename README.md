@@ -221,7 +221,9 @@ crystal spec
 
 Headless (a software Vulkan device such as lavapipe is enough): the specs run
 compute shaders, render offscreen and check the pixels, and cover the release,
-GC finalization and error paths.
+GC finalization and error paths. CI additionally builds every example and
+smoke-runs the two windowed triangles for a few frames under Xvfb
+(`WGPU_FRAMES=3`), exercising the real surface path headlessly.
 
 Design notes and the implementation plan of the object layer:
 [`docs/plan-object-layer.md`](docs/plan-object-layer.md).

@@ -43,6 +43,26 @@ private def native_ext_triangle_pipeline(device : WGPU::Device)
   {shader, pipeline}
 end
 
+# An indexed pipeline (vertex positions from a buffer) for the indexed
+# multi-draw variants.
+private def native_ext_indexed_pipeline(device : WGPU::Device)
+  wgsl = <<-W
+    @vertex fn vs_main(@location(0) p: vec2<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(p, 0.0, 1.0); }
+    @fragment fn fs_main() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }
+    W
+  shader = device.create_shader_module(wgsl)
+  layout = WGPU::VertexBufferLayout.new(8, [WGPU::VertexAttribute.new(LibWGPU::VertexFormat::Float32x2, 0, 0)])
+  pipeline = device.create_render_pipeline(
+    WGPU::VertexState.new(shader, "vs_main", [layout]),
+    WGPU::FragmentState.new(shader, [WGPU::ColorTargetState.new(NATIVE_EXT_FORMAT)], "fs_main"))
+  vertices = device.create_buffer_with_data(
+    Slice[0f32, 0.5f32, -0.5f32, -0.5f32, 0.5f32, -0.5f32], LibWGPU::BufferUsage::Vertex)
+  # Padded to 8 bytes: uploads must respect the 4-byte copy alignment.
+  indices = device.create_buffer_with_data(
+    Slice[0u16, 1u16, 2u16, 0u16], LibWGPU::BufferUsage::Index)
+  {shader, pipeline, vertices, indices}
+end
+
 describe "wgpu.h native extensions (FFI)" do
   it "merges extension enum values into the standard enums they extend" do
     # The values must be assignable where the standard type is expected:
@@ -282,6 +302,74 @@ describe "wgpu.h native extensions (object layer)" do
               end
             end
           ensure
+            pipeline.release
+            shader.release
+            target.release
+          end
+        end
+      end
+    end
+  end
+
+  it "multi-draws indexed indirectly, with a literal and a buffer-fed count" do
+    WGPU::Instance.new do |instance|
+      instance.request_adapter do |adapter|
+        adapter.request_device do |device|
+          target = native_ext_render_target(device)
+          shader, pipeline, vertices, indices = native_ext_indexed_pipeline(device)
+          begin
+            # One DrawIndexedIndirect entry (20 bytes): 3 indices, 1 instance.
+            args = device.create_buffer_with_data(
+              Slice[3u32, 1u32, 0u32, 0u32, 0u32], LibWGPU::BufferUsage::Indirect)
+            begin
+              encoder = device.create_command_encoder
+              encoder.begin_render_pass([WGPU::ColorAttachment.new(target.create_view)]) do |pass|
+                pass.set_pipeline(pipeline)
+                pass.set_vertex_buffer(0, vertices)
+                pass.set_index_buffer(indices, LibWGPU::IndexFormat::Uint16)
+                pass.multi_draw_indexed_indirect(args, 1)
+              end
+              device.queue.submit(encoder.finish)
+              pixels = native_ext_read_pixels(device, target)
+              native_ext_pixel(pixels, 32, 32).should eq({255, 0, 0, 255})
+            ensure
+              args.release
+            end
+
+            if adapter.has_feature?(LibWGPU::FeatureName::MultiDrawIndirectCount)
+              adapter.request_device(required_features: [LibWGPU::FeatureName::MultiDrawIndirectCount]) do |count_device|
+                target2 = native_ext_render_target(count_device)
+                shader2, pipeline2, vertices2, indices2 = native_ext_indexed_pipeline(count_device)
+                # Sized for max_count (2) entries of 20 bytes.
+                args2 = count_device.create_buffer_with_data(
+                  Slice[3u32, 1u32, 0u32, 0u32, 0u32, 3u32, 1u32, 0u32, 0u32, 0u32], LibWGPU::BufferUsage::Indirect)
+                count_buffer = count_device.create_buffer_with_data(
+                  Slice[1u32], LibWGPU::BufferUsage::Indirect)
+                begin
+                  enc = count_device.create_command_encoder
+                  enc.begin_render_pass([WGPU::ColorAttachment.new(target2.create_view)]) do |pass|
+                    pass.set_pipeline(pipeline2)
+                    pass.set_vertex_buffer(0, vertices2)
+                    pass.set_index_buffer(indices2, LibWGPU::IndexFormat::Uint16)
+                    pass.multi_draw_indexed_indirect_count(args2, count_buffer, 2)
+                  end
+                  count_device.queue.submit(enc.finish)
+                  pixels = native_ext_read_pixels(count_device, target2)
+                  native_ext_pixel(pixels, 32, 32).should eq({255, 0, 0, 255})
+                ensure
+                  args2.release
+                  count_buffer.release
+                  vertices2.release
+                  indices2.release
+                  pipeline2.release
+                  shader2.release
+                  target2.release
+                end
+              end
+            end
+          ensure
+            vertices.release
+            indices.release
             pipeline.release
             shader.release
             target.release

@@ -67,7 +67,7 @@ WGPU::Instance.new do |instance|
 
     format = surface.capabilities(adapter).formats.first? || abort "surface has no supported format"
     LibGLFW.get_framebuffer_size(window, out fb_w, out fb_h)
-    surface.configure(device, format, fb_w, fb_h)
+    surface.configure(device, format, fb_w, fb_h, desired_maximum_frame_latency: 2)
 
     shader = device.create_shader_module(WGSL)
     pipeline = device.create_render_pipeline(
