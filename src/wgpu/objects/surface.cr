@@ -77,9 +77,14 @@ module WGPU
     end
 
     # Acquires the next texture to render into. Returns nil when no frame is
-    # available right now (`Timeout`, `Outdated`, `Lost`): skip the frame and,
-    # for `Outdated`/`Lost`, `configure` again. Raises `WGPU::Error` on a
-    # fatal status or when the surface is not configured.
+    # available right now (`Timeout`, `Outdated`, `Lost`, `Occluded`): skip
+    # the frame; for `Outdated`/`Lost`, `configure` again first. `Occluded`
+    # (wgpu-native extension status, currently produced by the Metal
+    # backend when the window is minimized/covered) returns no texture and
+    # leaves the surface and swapchain valid — do not reconfigure, just
+    # skip rendering and retry when the window is visible again (check
+    # `last_status`). Raises `WGPU::Error` on a fatal status or when the
+    # surface is not configured.
     def current_texture : Texture?
       device = @device || raise Error.new("Surface#current_texture: configure the surface first")
       st = LibWGPU::SurfaceTexture.new
@@ -88,7 +93,7 @@ module WGPU
       case st.status
       when .success_optimal?, .success_suboptimal?
         Texture.new(device, st.texture)
-      when .timeout?, .outdated?, .lost?
+      when .timeout?, .outdated?, .lost?, .occluded?
         LibWGPU.texture_release(st.texture) unless st.texture.null?
         nil
       else
@@ -97,7 +102,8 @@ module WGPU
       end
     end
 
-    # Status of the last `current_texture` (e.g. to tell `Outdated` from `Timeout`).
+    # Status of the last `current_texture` (e.g. to tell `Outdated` from
+    # `Timeout`, or to spot `Occluded`).
     getter last_status : LibWGPU::SurfaceGetCurrentTextureStatus? = nil
 
     # Presents the texture acquired by `current_texture`.

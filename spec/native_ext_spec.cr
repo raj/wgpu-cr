@@ -58,6 +58,10 @@ describe "wgpu.h native extensions (FFI)" do
     LibWGPU::AddressMode::ClampToBorder.value.should eq 0x00000004
     LibWGPU::QueryType::PipelineStatistics.value.should eq 0x00030000
     LibWGPU::SurfaceGetCurrentTextureStatus::Occluded.value.should eq 0x00030001
+    # `Surface#current_texture` branches on this predicate (nil instead of
+    # raising) when the window is occluded — see surface.cr.
+    LibWGPU::SurfaceGetCurrentTextureStatus::Occluded.occluded?.should be_true
+    LibWGPU::SurfaceGetCurrentTextureStatus::Timeout.occluded?.should be_false
   end
 
   it "exposes the native-only enums, bitflags and scalar alias" do
