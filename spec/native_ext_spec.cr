@@ -9,6 +9,18 @@ require "./spec_helper"
 
 private NATIVE_EXT_FORMAT = LibWGPU::TextureFormat::RGBA8Unorm
 
+# The backend wgpu-native offers on this platform.
+{% if flag?(:darwin) %}
+  private NATIVE_EXT_BACKEND      = LibWGPU::InstanceBackend::Metal
+  private NATIVE_EXT_BACKEND_TYPE = LibWGPU::BackendType::Metal
+{% elsif flag?(:windows) %}
+  private NATIVE_EXT_BACKEND      = LibWGPU::InstanceBackend::DX12
+  private NATIVE_EXT_BACKEND_TYPE = LibWGPU::BackendType::D3D12
+{% else %}
+  private NATIVE_EXT_BACKEND      = LibWGPU::InstanceBackend::Vulkan
+  private NATIVE_EXT_BACKEND_TYPE = LibWGPU::BackendType::Vulkan
+{% end %}
+
 private NATIVE_EXT_TRIANGLE_WGSL = <<-W
   @vertex fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     var p = array<vec2<f32>, 3>(vec2<f32>(0.0, 0.5), vec2<f32>(-0.5, -0.5), vec2<f32>(0.5, -0.5));
@@ -140,17 +152,17 @@ end
 describe "wgpu.h native extensions (object layer)" do
   it "creates an instance with InstanceExtras and enumerates adapters" do
     extras = LibWGPU::InstanceExtras.new
-    extras.backends = LibWGPU::InstanceBackend::Vulkan
+    extras.backends = NATIVE_EXT_BACKEND
     WGPU::Instance.new(extras) do |instance|
       adapters = instance.enumerate_adapters
       begin
         adapters.size.should be >= 1
-        adapters.each { |a| a.info.backend_type.should eq LibWGPU::BackendType::Vulkan }
-        vulkan_only = instance.enumerate_adapters(LibWGPU::InstanceBackend::Vulkan)
+        adapters.each { |a| a.info.backend_type.should eq NATIVE_EXT_BACKEND_TYPE }
+        same = instance.enumerate_adapters(NATIVE_EXT_BACKEND)
         begin
-          vulkan_only.size.should eq adapters.size
+          same.size.should eq adapters.size
         ensure
-          vulkan_only.each { |a| a.release }
+          same.each { |a| a.release }
         end
       ensure
         adapters.each { |a| a.release }
