@@ -332,10 +332,16 @@ module WGPU
 
     # Optional required limits, with wgpu.h `NativeLimits` chained onto
     # them (e.g. `max_binding_array_elements_per_shader_stage`, which the
-    # adapter limits often leave at 0 on Vulkan). Only meaningful together
-    # with `required_limits` — typically a copy of `Adapter#limits` with
-    # fields lowered/raised; both structs live in this frame for the call.
+    # adapter limits often leave at 0 on Vulkan). `required_limits` is
+    # typically a copy of `Adapter#limits` with fields lowered/raised; given
+    # `native_limits` alone, it is the adapter's (a zeroed struct would ask
+    # for a device without any resource, which wgpu refuses). Both structs
+    # live in this frame for the call.
     limits = required_limits || LibWGPU::Limits.new
+    if native_limits && !required_limits
+      status = LibWGPU.adapter_get_limits(adapter, pointerof(limits))
+      raise Error.new("adapter_get_limits failed") unless status.success?
+    end
     native = native_limits || LibWGPU::NativeLimits.new
     if required_limits || native_limits
       if native_limits
@@ -510,15 +516,25 @@ module WGPU
   end
 
   # Allocates a buffer and uploads `data` into it in one step. `CopyDst` is
-  # OR-ed into the usage automatically (required by the upload).
+  # OR-ed into the usage automatically (required by the upload). The data
+  # must be a multiple of 4 bytes long, like every buffer upload: raises
+  # `WGPU::ValidationError` otherwise.
   #
   #   data = Slice(Float32).new(256) { |i| i.to_f32 }
   #   buf  = WGPU.create_buffer_with_data(device, data, LibWGPU::BufferUsage::Storage)
   def self.create_buffer_with_data(device : LibWGPU::Device, data : Slice, usage : LibWGPU::BufferUsage,
                                    label : String? = nil) : LibWGPU::Buffer
     size = data.bytesize.to_u64
+    unless size % 4 == 0
+      raise ValidationError.new("create_buffer_with_data: the data must be a multiple of 4 bytes long, not #{size}")
+    end
     buffer = create_buffer(device, size, usage | LibWGPU::BufferUsage::CopyDst, label)
-    write_buffer(device, buffer, data)
+    begin
+      write_buffer(device, buffer, data)
+    rescue ex
+      LibWGPU.buffer_release(buffer)
+      raise ex
+    end
     buffer
   end
 

@@ -257,7 +257,12 @@ module WGPU
     # `CopyDst` is added to `usage` (the upload needs it).
     def create_buffer_with_data(data : Slice, usage : LibWGPU::BufferUsage, label : String? = nil) : Buffer
       buffer = create_buffer(data.bytesize, usage | LibWGPU::BufferUsage::CopyDst, label)
-      queue.write_buffer(buffer, data)
+      begin
+        queue.write_buffer(buffer, data)
+      rescue ex
+        buffer.release
+        raise ex
+      end
       buffer
     end
 

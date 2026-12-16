@@ -153,3 +153,29 @@ describe "WGPU::Queue#submit" do
     end
   end
 end
+
+describe "WGPU.create_buffer_with_data" do
+  it "refuses data wgpu cannot upload" do
+    with_device do |device|
+      expect_raises(WGPU::ValidationError, /multiple of 4 bytes/) do
+        WGPU.create_buffer_with_data(device.to_unsafe, Slice[1_u8, 2_u8, 3_u8], BufferUsage::Storage)
+      end
+
+      before = WGPU.generate_report(device.instance.to_unsafe).hub.buffers.num_allocated
+      expect_raises(WGPU::ValidationError) { device.create_buffer_with_data(Slice[1_u8, 2_u8, 3_u8], BufferUsage::Storage) }
+      WGPU.generate_report(device.instance.to_unsafe).hub.buffers.num_allocated.should eq before
+    end
+  end
+end
+
+describe "WGPU::Adapter#request_device" do
+  it "takes the adapter's limits when only native ones are given" do
+    WGPU::Instance.new do |instance|
+      instance.request_adapter do |adapter|
+        adapter.request_device(native_limits: LibWGPU::NativeLimits.new) do |device|
+          device.limits.max_bind_groups.should eq adapter.limits.max_bind_groups
+        end
+      end
+    end
+  end
+end
