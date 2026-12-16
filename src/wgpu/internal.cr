@@ -148,19 +148,32 @@ module WGPU
     # Runs the block inside an error scope of `device` and raises the error
     # it captured, if any (releasing a `GPUObject` the block returned, which
     # is invalid then). Returns the block's value. If the block itself
-    # raises, the captured GPU error (wgpu's real cause) wins.
+    # raises, the captured GPU error (wgpu's real cause) wins. The scope is
+    # also closed when the block is left by `return` or `break`.
     def error_scope(device : LibWGPU::Device, filter : LibWGPU::ErrorFilter, &)
       LibWGPU.device_push_error_scope(device, filter)
+      popped = false
       begin
-        result = yield
-      rescue ex
-        raise pop_error_scope(device) || ex
+        begin
+          result = yield
+        rescue ex
+          raise ex if popped # raised by the `ensure` below, which Crystal runs from in here
+          popped = true
+          raise pop_error_scope(device) || ex
+        end
+        popped = true
+        if error = pop_error_scope(device)
+          result.release if result.is_a?(GPUObject)
+          raise error
+        end
+        result
+      ensure
+        # Not reached through a raise or a normal return: `return` or `break`.
+        unless popped
+          popped = true
+          pop_error_scope(device).try { |left_error| raise left_error }
+        end
       end
-      if error = pop_error_scope(device)
-        result.release if result.is_a?(GPUObject)
-        raise error
-      end
-      result
     end
 
     # `error_scope` for Validation and OutOfMemory errors at once.

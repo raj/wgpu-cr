@@ -14,6 +14,15 @@ private def with_device(& : WGPU::Device ->)
   end
 end
 
+private def invalid_buffer(device : WGPU::Device) : Nil
+  desc = LibWGPU::BufferDescriptor.new(size: 4, usage: BufferUsage::MapRead | BufferUsage::MapWrite)
+  LibWGPU.buffer_release(LibWGPU.device_create_buffer(device, pointerof(desc)))
+end
+
+private def leave_error_scope(device : WGPU::Device)
+  device.error_scope { return 1 }
+end
+
 describe WGPU::Buffer do
   it "refuses mapped ranges that were not mapped" do
     with_device do |device|
@@ -41,6 +50,25 @@ describe WGPU::Buffer do
       buffer.write_mapped(Slice[1_u32, 2_u32], offset: 8)
       expect_raises(WGPU::ValidationError, /outside/) { buffer.write_mapped(Slice[1_u32, 2_u32], offset: 16) }
       buffer.unmap
+    end
+  end
+end
+
+describe "WGPU::Device error scopes" do
+  it "closes the scope when the block is left early" do
+    with_device do |device|
+      [1].each { device.error_scope { break } }
+      leave_error_scope(device).should eq 1
+
+      # An error in a leaked scope would be swallowed there: it must reach this one.
+      device.push_error_scope
+      [1].each { device.error_scope { break } }
+      invalid_buffer(device)
+      device.pop_error_scope.should be_a WGPU::ValidationError
+
+      expect_raises(WGPU::ValidationError) do
+        [1].each { device.error_scope { invalid_buffer(device); break } }
+      end
     end
   end
 end
