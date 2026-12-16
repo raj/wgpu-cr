@@ -421,7 +421,8 @@ module WGPU
         entries: list.to_unsafe,
       )
       buffers = entries.values.flat_map { |resource| Internal.bound_buffers(resource) }
-      checked { BindGroup.new(self, LibWGPU.device_create_bind_group(handle, pointerof(desc)), label, buffers) }
+      textures = entries.values.flat_map { |resource| Internal.bound_textures(resource) }
+      checked { BindGroup.new(self, LibWGPU.device_create_bind_group(handle, pointerof(desc)), label, buffers, textures) }
     end
 
     # Creates a compute pipeline running `entry_point` of `shader`. Without
@@ -464,6 +465,7 @@ module WGPU
     # group 0, `x × y × z` workgroups. Does not wait: `read_buffer` does.
     def dispatch(pipeline : ComputePipeline, bind_group : BindGroup, x : Int, y : Int = 1, z : Int = 1) : Nil
       Internal.check_submittable(bind_group.buffers, "Device#dispatch")
+      Internal.check_submittable(bind_group.textures, "Device#dispatch")
       WGPU.dispatch(handle, pipeline.to_unsafe, bind_group.to_unsafe, x.to_u32, y.to_u32, z.to_u32)
     end
 

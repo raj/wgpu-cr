@@ -7,10 +7,13 @@ module WGPU
     getter device : Device
     # Buffers bound by this group (checked by `Queue#submit`, see `CommandEncoder`).
     getter buffers : Array(Buffer)
+    # Textures bound by this group, through their views (same check).
+    getter textures : Array(Texture)
 
     # Wraps `handle`, taking ownership of one reference.
     def initialize(@device : Device, handle : LibWGPU::BindGroup, label : String? = nil,
-                   @buffers : Array(Buffer) = [] of Buffer)
+                   @buffers : Array(Buffer) = [] of Buffer,
+                   @textures : Array(Texture) = [] of Texture)
       super(handle, label)
     end
 
@@ -55,6 +58,19 @@ module WGPU
 
     def bound_buffers(resource : Sampler | TextureView | Array(Sampler) | Array(TextureView)) : Array(Buffer)
       [] of Buffer
+    end
+
+    # All textures behind a bind group resource (arrays included), same use.
+    def bound_textures(resource : TextureView) : Array(Texture)
+      [resource.texture]
+    end
+
+    def bound_textures(resource : Array(TextureView)) : Array(Texture)
+      resource.map(&.texture)
+    end
+
+    def bound_textures(resource : Buffer | BufferBinding | Sampler | Array(Buffer) | Array(BufferBinding) | Array(Sampler)) : Array(Texture)
+      [] of Texture
     end
 
     # Chained extras retained for layout entries with a binding-array

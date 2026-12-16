@@ -80,6 +80,15 @@ module WGPU
     # Frees the GPU memory now. The wrapper still has to be released.
     def destroy : Nil
       LibWGPU.texture_destroy(handle)
+      @destroyed = true
+    end
+
+    @destroyed = false
+
+    # Why the texture cannot be used by a submitted command buffer, or nil
+    # (see `Buffer#submit_error`).
+    protected def submit_error : String?
+      "#{self} was destroyed: it cannot be used by submitted commands" if @destroyed
     end
 
     # The backend-native Metal texture (`id<MTLTexture>`, borrowed: valid

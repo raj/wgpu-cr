@@ -52,11 +52,12 @@ module WGPU
     # :ditto:
     #
     # Raises `WGPU::ValidationError` (without submitting) if a buffer the
-    # commands use is still mapped or was destroyed: wgpu-native aborts the
-    # process on these submit-time errors, error scopes cannot catch them.
+    # commands use is still mapped, if a buffer or texture was destroyed, or
+    # if a command buffer is given twice: wgpu-native aborts the process on
+    # these submit-time errors, error scopes cannot catch them.
     def submit(command_buffers : Enumerable(CommandBuffer)) : Nil
       cmds = command_buffers.to_a
-      cmds.each { |cmd| Internal.check_submittable(cmd.used_buffers, "Queue#submit") }
+      check_submittable(cmds, "Queue#submit")
       raw = cmds.map(&.to_unsafe)
       LibWGPU.queue_submit(handle, LibC::SizeT.new(raw.size), raw.to_unsafe)
     ensure
@@ -83,7 +84,7 @@ module WGPU
     # :ditto:
     def submit_for_index(command_buffers : Enumerable(CommandBuffer)) : LibWGPU::SubmissionIndex
       cmds = command_buffers.to_a
-      cmds.each { |cmd| Internal.check_submittable(cmd.used_buffers, "Queue#submit_for_index") }
+      check_submittable(cmds, "Queue#submit_for_index")
       raw = cmds.map(&.to_unsafe)
       LibWGPU.queue_submit_for_index(handle, LibC::SizeT.new(raw.size), raw.to_unsafe)
     ensure
@@ -127,6 +128,16 @@ module WGPU
       checked do
         LibWGPU.queue_write_texture(handle, pointerof(dst), data.to_unsafe.as(Void*),
           LibC::SizeT.new(data.bytesize), pointerof(layout), pointerof(extent))
+      end
+    end
+
+    private def check_submittable(cmds : Array(CommandBuffer), context : String) : Nil
+      cmds.each_with_index do |cmd, i|
+        Internal.check_submittable(cmd.used_buffers, context)
+        Internal.check_submittable(cmd.used_textures, context)
+        if cmds.index! { |other| other.same?(cmd) } < i
+          raise ValidationError.new("#{context}: #{cmd} is given twice, it can be submitted only once")
+        end
       end
     end
 

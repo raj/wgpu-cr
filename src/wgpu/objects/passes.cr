@@ -5,6 +5,7 @@ private macro wgpu_common_pass_commands(prefix)
   # Binds `bind_group` at group `index`, with optional dynamic offsets.
   def set_bind_group(index : Int, bind_group : BindGroup, dynamic_offsets : Array(UInt32)? = nil) : Nil
     track(bind_group.buffers)
+    track(bind_group.textures)
     count = dynamic_offsets ? dynamic_offsets.size : 0
     offsets = dynamic_offsets ? dynamic_offsets.to_unsafe : Pointer(UInt32).null
     LibWGPU.{{prefix.id}}_set_bind_group(handle, index.to_u32, bind_group, LibC::SizeT.new(count), offsets)
@@ -113,9 +114,9 @@ module WGPU
       super(handle, label)
     end
 
-    # Records buffer use on the parent encoder (see `CommandEncoder#track`).
-    private def track(buffers : Buffer | Array(Buffer)) : Nil
-      @encoder.track(buffers)
+    # Records resource use on the parent encoder (see `CommandEncoder#track`).
+    private def track(resources : Buffer | Array(Buffer) | Array(Texture)) : Nil
+      @encoder.track(resources)
     end
 
     wgpu_common_pass_commands(compute_pass_encoder)
@@ -178,9 +179,9 @@ module WGPU
       super(handle, label)
     end
 
-    # Records buffer use on the parent encoder (see `CommandEncoder#track`).
-    private def track(buffers : Buffer | Array(Buffer)) : Nil
-      @encoder.track(buffers)
+    # Records resource use on the parent encoder (see `CommandEncoder#track`).
+    private def track(resources : Buffer | Array(Buffer) | Array(Texture)) : Nil
+      @encoder.track(resources)
     end
 
     wgpu_common_pass_commands(render_pass_encoder)
@@ -212,7 +213,10 @@ module WGPU
     # Replays pre-recorded render bundles.
     def execute_bundles(bundles : Enumerable(RenderBundle)) : Nil
       list = bundles.to_a
-      list.each { |bundle| track(bundle.used_buffers) }
+      list.each do |bundle|
+        track(bundle.used_buffers)
+        track(bundle.used_textures)
+      end
       raw = list.map(&.to_unsafe)
       LibWGPU.render_pass_encoder_execute_bundles(handle, LibC::SizeT.new(raw.size), raw.to_unsafe)
     end
@@ -302,6 +306,7 @@ module WGPU
     end
 
     @used_buffers = [] of Buffer
+    @used_textures = [] of Texture
 
     private def track(buffer : Buffer) : Nil
       @used_buffers << buffer
@@ -309,6 +314,10 @@ module WGPU
 
     private def track(buffers : Array(Buffer)) : Nil
       @used_buffers.concat(buffers)
+    end
+
+    private def track(textures : Array(Texture)) : Nil
+      @used_textures.concat(textures)
     end
 
     wgpu_common_pass_commands(render_bundle_encoder)
@@ -320,7 +329,7 @@ module WGPU
       @device.checked do
         raw = LibWGPU.render_bundle_encoder_finish(handle, pointerof(desc))
         release
-        RenderBundle.new(@device, raw, label, @used_buffers)
+        RenderBundle.new(@device, raw, label, @used_buffers, @used_textures)
       end
     end
 
@@ -334,10 +343,13 @@ module WGPU
     getter device : Device
     # Buffers used by the recorded commands (see `CommandEncoder`).
     getter used_buffers : Array(Buffer)
+    # Textures used by the recorded commands (see `CommandEncoder`).
+    getter used_textures : Array(Texture)
 
     # Wraps `handle`, taking ownership of one reference.
     def initialize(@device : Device, handle : LibWGPU::RenderBundle, label : String? = nil,
-                   @used_buffers : Array(Buffer) = [] of Buffer)
+                   @used_buffers : Array(Buffer) = [] of Buffer,
+                   @used_textures : Array(Texture) = [] of Texture)
       super(handle, label)
     end
 
@@ -390,7 +402,13 @@ module WGPU
                           label : String? = nil,
                           occlusion_query_set : QuerySet? = nil,
                           timestamp_writes : TimestampWrites? = nil) : RenderPassEncoder
-      colors = color_attachments.to_a.map { |att| Internal.color_attachment(att) }
+      attachments = color_attachments.to_a
+      attachments.each do |att|
+        track(att.view.texture)
+        att.resolve_target.try { |target| track(target.texture) }
+      end
+      depth_stencil_attachment.try { |att| track(att.view.texture) }
+      colors = attachments.map { |att| Internal.color_attachment(att) }
       depth = depth_stencil_attachment.try { |att| Internal.depth_stencil_attachment(att) } ||
               LibWGPU::RenderPassDepthStencilAttachment.new
       tw = timestamp_writes.try { |w| Internal.pass_timestamp_writes(w) } || LibWGPU::PassTimestampWrites.new

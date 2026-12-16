@@ -10,18 +10,30 @@ module WGPU
   class CommandEncoder < GPUObject(LibWGPU::CommandEncoder)
     getter device : Device
 
-    # Buffers used by the recorded commands, handed to the `CommandBuffer` so
-    # `Queue#submit` can refuse a mapped/destroyed one (wgpu-native would abort).
+    # Buffers and textures used by the recorded commands, handed to the
+    # `CommandBuffer` so `Queue#submit` can refuse a mapped or destroyed one
+    # (wgpu-native would abort).
     @used_buffers = [] of Buffer
+    @used_textures = [] of Texture
 
-    # Records that the commands use `buffer` (called by the passes too).
+    # Records that the commands use a resource (called by the passes too).
     protected def track(buffer : Buffer) : Nil
       @used_buffers << buffer
     end
 
     # :ditto:
+    protected def track(texture : Texture) : Nil
+      @used_textures << texture
+    end
+
+    # :ditto:
     protected def track(buffers : Array(Buffer)) : Nil
       @used_buffers.concat(buffers)
+    end
+
+    # :ditto:
+    protected def track(textures : Array(Texture)) : Nil
+      @used_textures.concat(textures)
     end
 
     # Wraps `handle`, taking ownership of one reference.
@@ -56,6 +68,7 @@ module WGPU
                       mip_level_count : Int = LibWGPU::MIP_LEVEL_COUNT_UNDEFINED,
                       base_array_layer : Int = 0,
                       array_layer_count : Int = LibWGPU::ARRAY_LAYER_COUNT_UNDEFINED) : Nil
+      track(texture)
       range = LibWGPU::ImageSubresourceRange.new(
         aspect: aspect,
         base_mip_level: base_mip_level.to_u32,
@@ -100,6 +113,7 @@ module WGPU
                                mip_level : Int = 0, origin : {Int, Int, Int} = {0, 0, 0},
                                aspect : LibWGPU::TextureAspect = LibWGPU::TextureAspect::All) : Nil
       track(buffer)
+      track(texture)
       src = Internal.texel_copy_buffer(buffer, buffer_offset, bytes_per_row, rows_per_image)
       dst = Internal.texel_copy_texture(texture, mip_level, origin, aspect)
       extent = Internal.extent(width, height, depth_or_array_layers)
@@ -115,6 +129,7 @@ module WGPU
                                mip_level : Int = 0, origin : {Int, Int, Int} = {0, 0, 0},
                                aspect : LibWGPU::TextureAspect = LibWGPU::TextureAspect::All) : Nil
       track(buffer)
+      track(texture)
       src = Internal.texel_copy_texture(texture, mip_level, origin, aspect)
       dst = Internal.texel_copy_buffer(buffer, buffer_offset, bytes_per_row, rows_per_image)
       extent = Internal.extent(width, height, depth_or_array_layers)
@@ -129,7 +144,7 @@ module WGPU
       @device.checked do
         raw = LibWGPU.command_encoder_finish(handle, pointerof(desc))
         release
-        CommandBuffer.new(@device, raw, label, @used_buffers)
+        CommandBuffer.new(@device, raw, label, @used_buffers, @used_textures)
       end
     end
 
@@ -144,10 +159,13 @@ module WGPU
     getter device : Device
     # Buffers used by the recorded commands (see `CommandEncoder`).
     getter used_buffers : Array(Buffer)
+    # Textures used by the recorded commands (see `CommandEncoder`).
+    getter used_textures : Array(Texture)
 
     # Wraps `handle`, taking ownership of one reference.
     def initialize(@device : Device, handle : LibWGPU::CommandBuffer, label : String? = nil,
-                   @used_buffers : Array(Buffer) = [] of Buffer)
+                   @used_buffers : Array(Buffer) = [] of Buffer,
+                   @used_textures : Array(Texture) = [] of Texture)
       super(handle, label)
     end
 

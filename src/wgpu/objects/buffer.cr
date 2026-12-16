@@ -167,11 +167,11 @@ module WGPU
   end
 
   module Internal
-    # Raises `WGPU::ValidationError` if one of `buffers` cannot be used by
+    # Raises `WGPU::ValidationError` if one of `resources` cannot be used by
     # submitted commands (see `Buffer#submit_error`).
-    def check_submittable(buffers : Array(Buffer), context : String) : Nil
-      buffers.each do |buffer|
-        if reason = buffer.submit_error
+    def check_submittable(resources : Array(Buffer) | Array(Texture), context : String) : Nil
+      resources.each do |resource|
+        if reason = resource.submit_error
           raise ValidationError.new("#{context}: #{reason}")
         end
       end
