@@ -29,6 +29,15 @@ module WGPU
       super(handle, label)
     end
 
+    # The last texture returned by `current_texture`, and whether it was presented.
+    #
+    # wgpu-native does not tell surface textures apart: releasing an old one once the
+    # surface has moved on gives back the *current* one, then aborts when that one is
+    # released in turn. So the surface releases it itself before moving on, and the
+    # caller's own release (or the GC's) does nothing by then.
+    @texture : Texture? = nil
+    @presented = false
+
     # Formats, present modes, alpha modes and usages the surface supports with `adapter`.
     def capabilities(adapter : Adapter) : SurfaceCapabilities
       caps = LibWGPU::SurfaceCapabilities.new
@@ -51,12 +60,19 @@ module WGPU
     # `desired_maximum_frame_latency` (wgpu.h `SurfaceConfigurationExtras`,
     # nil = backend default of 2) caps frames in flight: 1 minimizes
     # latency, higher values maximize throughput.
+    #
+    # Raises `WGPU::ValidationError` for a configuration the surface does not support (see
+    # `#capabilities`), a zero size (minimized window: wait until it has one again), or
+    # while the last texture acquired is neither presented nor released: wgpu-native
+    # aborts the process on these errors, error scopes cannot catch them.
     def configure(device : Device, format : LibWGPU::TextureFormat, width : Int, height : Int,
                   usage : LibWGPU::TextureUsage = LibWGPU::TextureUsage::RenderAttachment,
                   present_mode : LibWGPU::PresentMode = LibWGPU::PresentMode::Fifo,
                   alpha_mode : LibWGPU::CompositeAlphaMode = LibWGPU::CompositeAlphaMode::Auto,
                   view_formats : Array(LibWGPU::TextureFormat)? = nil,
                   desired_maximum_frame_latency : Int? = nil) : Nil
+      check_configuration(device, format, width, height, present_mode, alpha_mode, view_formats)
+      release_texture
       config = LibWGPU::SurfaceConfiguration.new(
         device: device.to_unsafe,
         format: format,
@@ -82,8 +98,44 @@ module WGPU
       @device = device
     end
 
-    # Releases the swapchain textures (configure again before rendering).
+    private def check_configuration(device, format, width, height, present_mode, alpha_mode, view_formats) : Nil
+      invalid = ->(reason : String) { raise ValidationError.new("Surface#configure: #{reason}") }
+      if texture_acquired?
+        invalid.call("the texture from current_texture must be presented or released first")
+      end
+      max = device.limits.max_texture_dimension2_d
+      unless 1 <= width <= max && 1 <= height <= max
+        invalid.call("invalid size #{width}x#{height}, both dimensions must be in 1..#{max}")
+      end
+      caps = capabilities(device.adapter)
+      unless caps.formats.includes?(format)
+        invalid.call("format #{format} is not supported, use one of #{caps.formats.join(", ")}")
+      end
+      unless present_mode.undefined? || caps.present_modes.includes?(present_mode)
+        invalid.call("present mode #{present_mode} is not supported, use one of #{caps.present_modes.join(", ")}")
+      end
+      unless alpha_mode.auto? || caps.alpha_modes.includes?(alpha_mode)
+        invalid.call("alpha mode #{alpha_mode} is not supported, use one of #{caps.alpha_modes.join(", ")}")
+      end
+      view_formats.try &.each do |view_format|
+        next if Internal.without_srgb(view_format) == Internal.without_srgb(format)
+        invalid.call("view format #{view_format} is not compatible with #{format}, only sRGB-ness may differ")
+      end
+    end
+
+    private def texture_acquired? : Bool
+      !@presented && (@texture.try { |texture| !texture.released? } || false)
+    end
+
+    private def release_texture : Nil
+      @texture.try &.release
+      @texture = nil
+    end
+
+    # Releases the swapchain textures, the one from `current_texture` included (configure
+    # again before rendering).
     def unconfigure : Nil
+      release_texture
       LibWGPU.surface_unconfigure(handle)
       @device = nil
     end
@@ -95,15 +147,22 @@ module WGPU
     # backend when the window is minimized/covered) returns no texture and
     # leaves the surface and swapchain valid — do not reconfigure, just
     # skip rendering and retry when the window is visible again (check
-    # `last_status`). Raises `WGPU::Error` on a fatal status or when the
-    # surface is not configured.
+    # `last_status`). Raises `WGPU::Error` on a fatal status, when the
+    # surface is not configured, or when the previous texture is neither
+    # presented nor released. A presented texture is of no more use: it is
+    # released here if you have not done it.
     def current_texture : Texture?
       device = @device || raise Error.new("Surface#current_texture: configure the surface first")
+      if texture_acquired?
+        raise ValidationError.new("Surface#current_texture: the previous texture must be presented or released first")
+      end
+      release_texture
       st = LibWGPU::SurfaceTexture.new
       LibWGPU.surface_get_current_texture(handle, pointerof(st))
       @last_status = st.status
       if st.status.success_optimal? || st.status.success_suboptimal?
-        Texture.new(device, st.texture)
+        @presented = false
+        @texture = Texture.new(device, st.texture)
       elsif Internal.skip_surface_frame?(st.status)
         LibWGPU.texture_release(st.texture) unless st.texture.null?
         nil
@@ -121,9 +180,11 @@ module WGPU
     def present : Nil
       status = LibWGPU.surface_present(handle)
       raise Error.new("surface_present failed") unless status.success?
+      @presented = true
     end
 
     private def release_handle : Nil
+      @texture.try &.release # wgpu-native panics if it outlives the surface
       LibWGPU.surface_release(@handle)
     end
   end
@@ -200,6 +261,11 @@ module WGPU
   module Internal
     def chain(s_type : LibWGPU::SType) : LibWGPU::ChainedStruct
       LibWGPU::ChainedStruct.new(s_type: s_type)
+    end
+
+    # `format` without its "Srgb" suffix, if any.
+    def without_srgb(format : LibWGPU::TextureFormat) : String
+      format.to_s.rchop("Srgb")
     end
 
     # True when a `SurfaceTexture` status means "no frame available right
