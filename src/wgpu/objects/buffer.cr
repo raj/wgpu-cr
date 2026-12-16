@@ -16,7 +16,12 @@ module WGPU
     # for a buffer created with `mapped_at_creation`.
     def initialize(@device : Device, handle : LibWGPU::Buffer, label : String? = nil, @mapped : Bool = false)
       super(handle, label)
+      @mapped_to = size if @mapped
     end
+
+    # The bytes mapped (a partial map gives access to these only).
+    @mapped_from = 0_u64
+    @mapped_to = 0_u64
 
     # Size in bytes.
     def size : UInt64
@@ -73,7 +78,11 @@ module WGPU
     #
     # WARNING: no copy. The view points into memory owned by wgpu and is
     # invalid after `unmap`. Use `read_mapped` for a copy.
+    #
+    # `offset` must be a multiple of 8, `size` of 4, and the range must have been mapped:
+    # raises `WGPU::ValidationError` otherwise.
     def const_mapped_range(offset : Int = 0, size : Int = self.size - offset) : Bytes
+      check_mapped_range("const_mapped_range", offset, size)
       ptr = LibWGPU.buffer_get_const_mapped_range(handle, LibC::SizeT.new(offset), LibC::SizeT.new(size))
       raise Error.new("buffer_get_const_mapped_range returned NULL (is the buffer mapped?)") if ptr.null?
       Bytes.new(ptr.as(UInt8*), size, read_only: true)
@@ -82,8 +91,9 @@ module WGPU
     # Writable view of a range mapped for writing (or `mapped_at_creation`).
     #
     # WARNING: no copy. The view points into memory owned by wgpu and is
-    # invalid after `unmap`. Use `write_mapped` to copy data in.
+    # invalid after `unmap`. Use `write_mapped` to copy data in. Same rules as `const_mapped_range`.
     def mapped_range(offset : Int = 0, size : Int = self.size - offset) : Bytes
+      check_mapped_range("mapped_range", offset, size)
       ptr = LibWGPU.buffer_get_mapped_range(handle, LibC::SizeT.new(offset), LibC::SizeT.new(size))
       raise Error.new("buffer_get_mapped_range returned NULL (is the buffer mapped for writing?)") if ptr.null?
       Bytes.new(ptr.as(UInt8*), size)
@@ -133,6 +143,22 @@ module WGPU
     private def map(mode : LibWGPU::MapMode, offset : Int, size : Int, timeout : Time::Span) : Nil
       Internal.map_buffer(@device.instance.to_unsafe, handle, mode, offset.to_u64, size.to_u64, timeout)
       @mapped = true
+      @mapped_from = offset.to_u64
+      @mapped_to = offset.to_u64 + size.to_u64
+    end
+
+    # wgpu-native aborts the process on an invalid range instead of returning NULL.
+    private def check_mapped_range(name : String, offset : Int, size : Int) : Nil
+      reason = if !@mapped
+                 "the buffer is not mapped"
+               elsif offset % 8 != 0
+                 "offset #{offset} is not a multiple of 8"
+               elsif size % 4 != 0
+                 "size #{size} is not a multiple of 4"
+               elsif size < 0 || offset < @mapped_from || offset > @mapped_to || size > @mapped_to - offset
+                 "offset #{offset} + size #{size} is outside of the mapped range (#{@mapped_from}...#{@mapped_to})"
+               end
+      raise ValidationError.new("Buffer##{name}: #{reason}") if reason
     end
 
     private def release_handle : Nil
