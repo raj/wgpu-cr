@@ -6,7 +6,9 @@
 # core lib): windowing is out of scope for the wgpu binding itself.
 
 {% if flag?(:darwin) %}
-  @[Link(ldflags: "-L/opt/homebrew/lib -L/usr/local/lib -lglfw -Wl,-rpath,/opt/homebrew/lib -Wl,-rpath,/usr/local/lib -framework Cocoa -framework QuartzCore -framework Metal -lobjc")]
+  # No -rpath: Homebrew's GLFW has an absolute install name, and these directories would be
+  # searched for libwgpu_native.dylib too, before our own.
+  @[Link(ldflags: "-L/opt/homebrew/lib -L/usr/local/lib -lglfw -framework Cocoa -framework QuartzCore -framework Metal -lobjc")]
 {% else %}
   @[Link("glfw")]
 {% end %}

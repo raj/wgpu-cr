@@ -81,7 +81,20 @@ WGPU_NATIVE_BUILD=debug ./scripts/download_wgpu.sh
 ```
 
 Variables: `WGPU_NATIVE_VERSION`, `WGPU_NATIVE_BUILD` (`release`/`debug`),
-`WGPU_NATIVE_OS`, `WGPU_NATIVE_ARCH`.
+`WGPU_NATIVE_OS`, `WGPU_NATIVE_ARCH`, `WGPU_LIB_DIR` (link a library from
+elsewhere), `WGPU_LDFLAGS` (link flags used as they are).
+
+Archives of the pinned version are checked against SHA-256 sums written in the
+script. This is trust on first use: wgpu-native does not sign its releases, the
+sums were computed from its files when the version was pinned, so they detect a
+file replaced since then, not one that was bad already. **Any other version,
+`latest` included, is installed without verification** (the script warns).
+
+The library is linked by its absolute path: with `-lwgpu_native`, a `-L` from
+another shard could make the linker pick another copy (such as an old one in
+`/usr/local/lib`). On macOS the program then searches the library again when it
+starts, in the `-rpath` directories of all its shards: a shard that adds one
+holding another `libwgpu_native.dylib` must not come before this one.
 
 ### Regenerating the binding
 
