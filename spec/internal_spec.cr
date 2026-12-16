@@ -56,4 +56,23 @@ describe WGPU::Internal do
       WGPU::Internal::PENDING_TIMEOUT_RESULTS.size.should eq(size)
     end
   end
+
+  it "tells the callback to release a handle that arrives after the timeout" do
+    WGPU.create_instance do |instance|
+      adapter = WGPU.request_adapter(instance)
+      message = WGPU.empty_string_view
+      success = LibWGPU::RequestAdapterStatus::Success
+
+      result = WGPU::Internal::RequestResult(LibWGPU::Adapter, LibWGPU::RequestAdapterStatus).new
+      result.complete(adapter, success, message).should be_true
+      result.wait(instance, 10.milliseconds)
+      result.handle.should eq adapter
+
+      late = WGPU::Internal::RequestResult(LibWGPU::Adapter, LibWGPU::RequestAdapterStatus).new
+      expect_raises(WGPU::Error, /timed out/) { late.wait(instance, 10.milliseconds) }
+      late.complete(adapter, success, message).should be_false
+      late.handle.should be_nil
+      LibWGPU.adapter_release(adapter)
+    end
+  end
 end

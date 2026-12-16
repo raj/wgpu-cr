@@ -224,13 +224,6 @@ module WGPU
   # that stays alive on the stack during the call.
   # ------------------------------------------------------------------
 
-  private struct AdapterResult
-    property handle : LibWGPU::Adapter = Pointer(Void).null.unsafe_as(LibWGPU::Adapter)
-    property status : LibWGPU::RequestAdapterStatus = LibWGPU::RequestAdapterStatus::Error
-    property message : String = ""
-    property done : Bool = false
-  end
-
   def self.request_adapter(instance : LibWGPU::Instance,
                            power_preference : LibWGPU::PowerPreference = LibWGPU::PowerPreference::HighPerformance,
                            compatible_surface : LibWGPU::Surface = WGPU.null(LibWGPU::Surface),
@@ -238,19 +231,15 @@ module WGPU
     # Box the result on the heap: the C side keeps this pointer as `userdata1`
     # and may fire the callback after a timeout has already unwound this frame,
     # so it must not point at the stack (see `Internal.wait_until` / PENDING_TIMEOUT_RESULTS).
-    result = Pointer(AdapterResult).malloc(1)
-    result.value = AdapterResult.new
+    result = Internal::RequestResult(LibWGPU::Adapter, LibWGPU::RequestAdapterStatus).new
 
     options = LibWGPU::RequestAdapterOptions.new
     options.power_preference = power_preference
     options.compatible_surface = compatible_surface unless compatible_surface.null?
 
     callback = ->(status : LibWGPU::RequestAdapterStatus, adapter : LibWGPU::Adapter, message : LibWGPU::StringView, u1 : Void*, _u2 : Void*) do
-      r = u1.as(Pointer(AdapterResult))
-      r.value.handle = adapter
-      r.value.status = status
-      r.value.message = WGPU.view_to_s(message)
-      r.value.done = true
+      request = u1.as(Internal::RequestResult(LibWGPU::Adapter, LibWGPU::RequestAdapterStatus))
+      LibWGPU.adapter_release(adapter) unless request.complete(adapter, status, message) || adapter.null?
       nil
     end
 
@@ -260,12 +249,12 @@ module WGPU
     info.userdata1 = result.as(Void*)
 
     LibWGPU.instance_request_adapter(instance, pointerof(options), info)
-    Internal.wait_until(instance, result.as(Void*), timeout) { result.value.done }
+    result.wait(instance, timeout)
 
-    unless result.value.status.success?
-      raise Error.new("request_adapter failed: #{result.value.status} #{result.value.message}")
+    unless result.status.try &.success?
+      raise Error.new("request_adapter failed: #{result.status} #{result.message}")
     end
-    result.value.handle
+    result.handle.not_nil!
   end
 
   # Yields an adapter and guarantees release upon block exit.
@@ -286,13 +275,6 @@ module WGPU
   # Device request
   # ------------------------------------------------------------------
 
-  private struct DeviceResult
-    property handle : LibWGPU::Device = Pointer(Void).null.unsafe_as(LibWGPU::Device)
-    property status : LibWGPU::RequestDeviceStatus = LibWGPU::RequestDeviceStatus::Error
-    property message : String = ""
-    property done : Bool = false
-  end
-
   def self.request_device(instance : LibWGPU::Instance, adapter : LibWGPU::Adapter,
                           device_lost_callback : LibWGPU::DeviceLostCallback? = nil,
                           uncaptured_error_callback : LibWGPU::UncapturedErrorCallback? = nil,
@@ -303,8 +285,7 @@ module WGPU
                           native_limits : LibWGPU::NativeLimits? = nil) : LibWGPU::Device
     # Box on the heap — see `request_adapter` / `Internal.wait_until` for why the
     # callback's `userdata1` must outlive a timed-out stack frame.
-    result = Pointer(DeviceResult).malloc(1)
-    result.value = DeviceResult.new
+    result = Internal::RequestResult(LibWGPU::Device, LibWGPU::RequestDeviceStatus).new
 
     descriptor = LibWGPU::DeviceDescriptor.new
 
@@ -365,11 +346,8 @@ module WGPU
     )
 
     callback = ->(status : LibWGPU::RequestDeviceStatus, device : LibWGPU::Device, message : LibWGPU::StringView, u1 : Void*, _u2 : Void*) do
-      r = u1.as(Pointer(DeviceResult))
-      r.value.handle = device
-      r.value.status = status
-      r.value.message = WGPU.view_to_s(message)
-      r.value.done = true
+      request = u1.as(Internal::RequestResult(LibWGPU::Device, LibWGPU::RequestDeviceStatus))
+      LibWGPU.device_release(device) unless request.complete(device, status, message) || device.null?
       nil
     end
 
@@ -379,12 +357,12 @@ module WGPU
     info.userdata1 = result.as(Void*)
 
     LibWGPU.adapter_request_device(adapter, pointerof(descriptor), info)
-    Internal.wait_until(instance, result.as(Void*), timeout) { result.value.done }
+    result.wait(instance, timeout)
 
-    unless result.value.status.success?
-      raise Error.new("request_device failed: #{result.value.status} #{result.value.message}")
+    unless result.status.try &.success?
+      raise Error.new("request_device failed: #{result.status} #{result.message}")
     end
-    result.value.handle
+    result.handle.not_nil!
   end
 
   # Yields a device and guarantees release upon block exit.

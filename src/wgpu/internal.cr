@@ -207,6 +207,35 @@ module WGPU
     PENDING_TIMEOUT_MUTEX   = Mutex.new
     PENDING_TIMEOUT_RESULTS = [] of Void*
 
+    # What the callback of an adapter or device request receives. Lives on the
+    # heap: the C side keeps it as `userdata1`, and may answer after a timeout
+    # has unwound the caller's frame.
+    class RequestResult(H, S)
+      getter handle : H? = nil
+      getter status : S? = nil
+      getter message = ""
+      @done = false
+      @abandoned = false
+
+      # Called by the callback. Returns false when nobody waits any more: the
+      # callback must then release the handle, it would leak otherwise.
+      def complete(handle : H, @status : S, message : LibWGPU::StringView) : Bool
+        @message = Internal.view_to_s(message)
+        @done = true
+        return false if @abandoned
+        @handle = handle
+        true
+      end
+
+      # Blocks until `complete` is called. Raises on timeout, and gives up then.
+      def wait(instance : LibWGPU::Instance, timeout : Time::Span) : Nil
+        Internal.wait_until(instance, self.as(Void*), timeout) { @done }
+      rescue ex
+        @abandoned = true
+        raise ex
+      end
+    end
+
     # Pumps the instance event loop until `block` returns true.
     # Guards against waiting forever if a callback never fires.
     #
