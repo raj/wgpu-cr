@@ -71,4 +71,13 @@ describe "WGPU::Device error scopes" do
       end
     end
   end
+
+  it "refuses to pop a scope that was not pushed" do
+    with_device do |device|
+      expect_raises(WGPU::Error, /no error scope/) { device.pop_error_scope }
+      device.push_error_scope
+      device.pop_error_scope.should be_nil
+      expect_raises(WGPU::Error, /no error scope/) { device.pop_error_scope }
+    end
+  end
 end

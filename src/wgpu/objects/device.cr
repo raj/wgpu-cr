@@ -98,14 +98,21 @@ module WGPU
     # Error scopes
     # ------------------------------------------------------------------
 
+    # Scopes opened by `push_error_scope` and not popped yet.
+    @error_scopes = 0
+
     # Starts capturing errors of `filter` type (scopes nest).
     def push_error_scope(filter : LibWGPU::ErrorFilter = LibWGPU::ErrorFilter::Validation) : Nil
       LibWGPU.device_push_error_scope(handle, filter)
+      @error_scopes += 1
     end
 
     # Ends the innermost scope. Returns the first error captured by it (as an
-    # exception, not raised), or nil.
+    # exception, not raised), or nil. Raises `WGPU::Error` without a matching
+    # `push_error_scope`: wgpu-native aborts the process then.
     def pop_error_scope : Error?
+      raise Error.new("Device#pop_error_scope: no error scope to pop") if @error_scopes == 0
+      @error_scopes -= 1
       Internal.pop_error_scope(handle, instance.to_unsafe)
     end
 
